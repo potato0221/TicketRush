@@ -1,0 +1,28 @@
+# 테스트 전용 설정. (test 클래스패스의 application.yml 이 main 것보다 우선)
+# - 인메모리 H2 → 개발 DB(./data) 안 건드림, 매 테스트 깨끗
+# - profiles.active 를 dev 로 두지 않음 → @Profile("dev") 인 BaseInitData 시드 비활성
+spring:
+  datasource:
+    url: jdbc:h2:mem:ticketrush-test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+    hikari:
+      # 동시성 재현을 강하게 보려고 커넥션 풀을 넉넉히 (기본 10 → 50)
+      maximum-pool-size: 50
+
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+
+custom:
+  reservation:
+    hold-timeout-seconds: 300
+
+logging:
+  level:
+    org.hibernate.SQL: warn

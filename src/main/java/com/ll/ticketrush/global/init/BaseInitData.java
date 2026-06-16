@@ -14,6 +14,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -26,6 +27,7 @@ import java.util.List;
  */
 @Slf4j
 @Configuration
+@Profile("dev")   // 테스트(test 프로필)에서는 시드 안 함 → 동시성 테스트가 깨끗한 DB 에서 데이터 직접 구성
 @RequiredArgsConstructor
 public class BaseInitData {
 
