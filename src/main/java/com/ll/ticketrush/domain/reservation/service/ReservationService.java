@@ -10,6 +10,8 @@ import com.ll.ticketrush.domain.seat.repository.SeatRepository;
 import com.ll.ticketrush.global.app.CustomProperties;
 import com.ll.ticketrush.global.exceptions.GlobalException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,12 +19,12 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 예매(좌석 점유) 서비스.
+ * 예매(좌석 점유) 서비스. 동일한 "좌석 점유"를 두 가지 동시성 제어 방식으로 제공한다.
  *
- * <p><b>Phase 0 — naive 구현(동시성 미고려)</b><br>
- * reserve() 는 "좌석이 AVAILABLE 인지 검사 → HELD 로 변경" 을 순차로 한다(check-then-act).
- * 단일 요청에서는 완벽하지만, 동시 요청이 오면 둘 다 검사를 통과해 한 좌석이 두 명에게 점유된다(오버셀).
- * 이 갭을 Phase 1 에서 동시성 테스트로 재현하고, Phase 2(DB 락)·Phase 3(분산락)에서 막는다.
+ * <ul>
+ *   <li>{@link #reserve} — 비관적 락(PESSIMISTIC_WRITE): 미리 행을 잠가 직렬화</li>
+ *   <li>{@link #reserveWithOptimisticLock} — 낙관적 락(@Version)+재시도: 일단 진행, 충돌 시 재시도</li>
+ * </ul>
  */
 @Service
 @RequiredArgsConstructor
@@ -34,33 +36,88 @@ public class ReservationService {
     private final CustomProperties props;
 
     /**
-     * 좌석 점유(HOLD). ★Phase 2 — 비관적 락(PESSIMISTIC_WRITE) 버전.
-     *
-     * <p>findByIdForUpdate 가 좌석 행에 {@code SELECT ... FOR UPDATE} 로 쓰기 잠금을 건다.
-     * 같은 좌석을 노리는 다른 트랜잭션은 이 트랜잭션이 끝날 때까지 대기 → 점유가 직렬화된다.
-     * (Phase 0 의 findById 였다면 여러 트랜잭션이 동시에 AVAILABLE 을 읽어 오버셀이 났다.)
+     * 자기 자신(프록시)을 지연 주입.
+     * 낙관적 락 재시도 시 "매 시도마다 새 트랜잭션"이 필요한데, 같은 빈 내부의 직접 호출은
+     * @Transactional 프록시를 타지 않아 새 트랜잭션이 안 열린다. → self 프록시 경유로 우회.
+     */
+    private final ObjectProvider<ReservationService> self;
+
+    private static final int MAX_OPTIMISTIC_RETRY = 3;
+
+    // ─────────────────────────────────────────────────────────────
+    // Phase 2a — 비관적 락 (PESSIMISTIC_WRITE)
+    // ─────────────────────────────────────────────────────────────
+
+    /**
+     * 좌석 점유(HOLD). ★비관적 락 버전.
+     * findByIdForUpdate 가 좌석 행에 {@code SELECT ... FOR UPDATE} 로 쓰기 잠금을 건다.
+     * 같은 좌석을 노리는 다른 트랜잭션은 대기 → 점유가 직렬화된다.
      */
     @Transactional
     public Reservation reserve(Long memberId, Long seatId) {
-        Member member = memberRepository.findById(memberId)
-                .orElseThrow(() -> GlobalException.notFound("회원을 찾을 수 없습니다: " + memberId));
+        Member member = findMember(memberId);
         // 🔒 좌석 행에 쓰기 잠금을 걸고 조회 (동시 접근 직렬화)
         Seat seat = seatRepository.findByIdForUpdate(seatId)
                 .orElseThrow(() -> GlobalException.notFound("좌석을 찾을 수 없습니다: " + seatId));
 
-        // 락을 잡은 상태에서 검사→변경 → 다른 트랜잭션이 끼어들 수 없다
-        seat.hold();   // AVAILABLE 이 아니면 SeatNotAvailable 예외, 맞으면 HELD 로 변경
+        seat.hold();   // 락을 잡은 상태라 검사→변경 사이에 끼어들 틈이 없다
+        return saveHoldReservation(member, seat);
+    }
 
+    // ─────────────────────────────────────────────────────────────
+    // Phase 2b — 낙관적 락 (@Version) + 재시도
+    // ─────────────────────────────────────────────────────────────
+
+    /**
+     * 좌석 점유(HOLD). ★낙관적 락 버전.
+     * 락을 미리 걸지 않고 진행하다가, 커밋 시 버전 충돌이 나면 새 트랜잭션으로 재시도한다.
+     * 재시도해도 좌석이 이미 HELD 면 seatNotAvailable 로 정상 실패한다.
+     */
+    public Reservation reserveWithOptimisticLock(Long memberId, Long seatId) {
+        int attempt = 0;
+        while (true) {
+            try {
+                return self.getObject().reserveOptimisticOnce(memberId, seatId);
+            } catch (ObjectOptimisticLockingFailureException e) {
+                // 다른 트랜잭션이 먼저 좌석 버전을 올림 → 충돌
+                if (++attempt >= MAX_OPTIMISTIC_RETRY) {
+                    // 재시도 한도 초과 → 사실상 좌석이 남에게 넘어간 것
+                    throw GlobalException.seatNotAvailable();
+                }
+                // 루프 → 새 트랜잭션으로 좌석을 다시 읽어 재시도
+            }
+        }
+    }
+
+    /** 낙관적 락 1회 시도 (새 트랜잭션 단위). 락 없이 일반 조회 → 커밋 시 @Version 으로 충돌 검사. */
+    @Transactional
+    public Reservation reserveOptimisticOnce(Long memberId, Long seatId) {
+        Member member = findMember(memberId);
+        Seat seat = seatRepository.findById(seatId)   // 락 없이 일반 조회
+                .orElseThrow(() -> GlobalException.notFound("좌석을 찾을 수 없습니다: " + seatId));
+
+        seat.hold();   // 충돌 검사는 커밋 시점에 version 비교로 일어난다
+        return saveHoldReservation(member, seat);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // 공통
+    // ─────────────────────────────────────────────────────────────
+
+    private Member findMember(Long memberId) {
+        return memberRepository.findById(memberId)
+                .orElseThrow(() -> GlobalException.notFound("회원을 찾을 수 없습니다: " + memberId));
+    }
+
+    private Reservation saveHoldReservation(Member member, Seat seat) {
         LocalDateTime expiresAt = LocalDateTime.now()
                 .plusSeconds(props.reservation().holdTimeoutSeconds());
-
         Reservation reservation = Reservation.builder()
                 .member(member)
                 .seat(seat)
                 .status(ReservationStatus.HOLD)
                 .expiresAt(expiresAt)
                 .build();
-
         return reservationRepository.save(reservation);
     }
 

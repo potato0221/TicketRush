@@ -54,6 +54,15 @@ public class Seat extends BaseEntity {
     @Builder.Default
     private SeatStatus status = SeatStatus.AVAILABLE;
 
+    /**
+     * Phase 2 — 낙관적 락 버전.
+     * 이 행이 수정될 때마다 +1. 커밋 시 {@code UPDATE ... WHERE id=? AND version=?} 로
+     * "내가 읽은 뒤 아무도 안 바꿨나"를 검사 → 바뀌었으면 0건 업데이트 → OptimisticLockException.
+     * (비관적 락 경로에서는 FOR UPDATE 로 이미 직렬화돼 충돌이 안 나므로 무해하게 공존.)
+     */
+    @Version
+    private Long version;
+
     public boolean isAvailable() {
         return status == SeatStatus.AVAILABLE;
     }
