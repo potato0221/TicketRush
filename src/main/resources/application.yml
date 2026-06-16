@@ -1,0 +1,52 @@
+spring:
+  application:
+    name: ticketrush
+
+  # 로컬 기본 프로필
+  profiles:
+    active: dev
+
+  datasource:
+    url: jdbc:h2:./data/ticketrush;MODE=PostgreSQL;DB_CLOSE_ON_EXIT=FALSE
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+
+  h2:
+    console:
+      enabled: true       # http://localhost:8080/h2-console 에서 DB 직접 확인
+
+  jpa:
+    hibernate:
+      ddl-auto: create    # Phase 0: 매 기동 시 스키마 재생성 (학습 단계라 단순화)
+    properties:
+      hibernate:
+        format_sql: true
+        # 동시성 학습용: 실제 실행 SQL 을 눈으로 보기 위해
+    show-sql: true
+    open-in-view: false   # OSIV 끔: 트랜잭션 경계를 명확히 (동시성 학습에 중요)
+
+  sql:
+    init:
+      mode: never
+
+# SpringDoc / Swagger UI: http://localhost:8080/swagger-ui.html
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+
+server:
+  port: 8080
+
+# 애플리케이션 커스텀 설정 (static AppConfig 대체 → CustomProperties record 로 타입안전 매핑)
+custom:
+  reservation:
+    # 좌석 HOLD(임시 점유) 유효시간(초). 이 시간 안에 결제(CONFIRM) 안 하면 좌석 자동 회수 대상.
+    hold-timeout-seconds: 300
+
+logging:
+  level:
+    org.hibernate.SQL: debug
+    # 동시성 Phase 에서 락 동작을 보려면 아래 주석 해제
+    # org.hibernate.orm.jdbc.bind: trace

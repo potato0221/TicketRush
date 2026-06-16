@@ -1,0 +1,90 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.4.1'
+    id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'com.ll'
+version = '0.0.1-SNAPSHOT'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+configurations {
+    compileOnly {
+        extendsFrom annotationProcessor
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+ext {
+    queryDslVersion = '5.1.0'
+}
+
+dependencies {
+    // Web / Validation
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+
+    // JPA
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+
+    // QueryDSL (동적 검색) — Jakarta classifier
+    implementation "com.querydsl:querydsl-jpa:${queryDslVersion}:jakarta"
+    annotationProcessor "com.querydsl:querydsl-apt:${queryDslVersion}:jakarta"
+    annotationProcessor 'jakarta.annotation:jakarta.annotation-api'
+    annotationProcessor 'jakarta.persistence:jakarta.persistence-api'
+
+    // API 문서 (SpringDoc OpenAPI / Swagger UI)
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.7.0'
+
+    // DB 드라이버: 로컬 H2(파일/콘솔), 배포 PostgreSQL
+    runtimeOnly 'com.h2database:h2'
+    runtimeOnly 'org.postgresql:postgresql'
+
+    // Lombok
+    compileOnly 'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
+
+    // 개발 편의
+    developmentOnly 'org.springframework.boot:spring-boot-devtools'
+
+    // Test
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    // ── 이후 Phase 에서 추가될 의존성(주석으로 미리 표시) ─────────────
+    // Phase 3: Redis 분산락 → spring-boot-starter-data-redis, redisson
+    // Phase 5: Kafka       → spring-kafka
+    // Phase 6: 모니터링      → spring-boot-starter-actuator, micrometer-registry-prometheus
+    // Phase 7: 통합테스트     → org.testcontainers:junit-jupiter 등
+}
+
+// QueryDSL Q타입 생성 경로
+def generatedDir = "src/main/generated"
+
+tasks.withType(JavaCompile).configureEach {
+    options.generatedSourceOutputDirectory = file(generatedDir)
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs += [generatedDir]
+        }
+    }
+}
+
+clean {
+    delete file(generatedDir)
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}

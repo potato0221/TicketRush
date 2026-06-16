@@ -1,0 +1,15 @@
+# TicketRush 로컬 인프라.
+# Phase 진행에 따라 서비스가 추가된다. (지금은 Phase 0 — 인프라 불필요, 스켈레톤만)
+#
+#   Phase 3: redis        (분산락)
+#   Phase 5: kafka        (비동기 후처리)
+#   Phase 6: prometheus, grafana (모니터링)
+#
+# 사용:  docker compose up -d
+services: {}
+
+# ── Phase 3 에서 아래 주석을 해제 ──────────────────────
+#  redis:
+#    image: redis:7-alpine
+#    ports:
+#      - "6379:6379"
