@@ -34,16 +34,21 @@ public class ReservationService {
     private final CustomProperties props;
 
     /**
-     * 좌석 점유(HOLD). ★Phase 0 동시성 미고려 버전.
+     * 좌석 점유(HOLD). ★Phase 2 — 비관적 락(PESSIMISTIC_WRITE) 버전.
+     *
+     * <p>findByIdForUpdate 가 좌석 행에 {@code SELECT ... FOR UPDATE} 로 쓰기 잠금을 건다.
+     * 같은 좌석을 노리는 다른 트랜잭션은 이 트랜잭션이 끝날 때까지 대기 → 점유가 직렬화된다.
+     * (Phase 0 의 findById 였다면 여러 트랜잭션이 동시에 AVAILABLE 을 읽어 오버셀이 났다.)
      */
     @Transactional
     public Reservation reserve(Long memberId, Long seatId) {
         Member member = memberRepository.findById(memberId)
                 .orElseThrow(() -> GlobalException.notFound("회원을 찾을 수 없습니다: " + memberId));
-        Seat seat = seatRepository.findById(seatId)
+        // 🔒 좌석 행에 쓰기 잠금을 걸고 조회 (동시 접근 직렬화)
+        Seat seat = seatRepository.findByIdForUpdate(seatId)
                 .orElseThrow(() -> GlobalException.notFound("좌석을 찾을 수 없습니다: " + seatId));
 
-        // ── ⚠️ 동시성 충돌 지점: 아래 검사(isAvailable)와 변경(HELD) 사이의 갭 ──
+        // 락을 잡은 상태에서 검사→변경 → 다른 트랜잭션이 끼어들 수 없다
         seat.hold();   // AVAILABLE 이 아니면 SeatNotAvailable 예외, 맞으면 HELD 로 변경
 
         LocalDateTime expiresAt = LocalDateTime.now()
