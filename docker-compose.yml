@@ -1,15 +1,22 @@
 # TicketRush 로컬 인프라.
-# Phase 진행에 따라 서비스가 추가된다. (지금은 Phase 0 — 인프라 불필요, 스켈레톤만)
+# Phase 진행에 따라 서비스가 추가된다.
 #
-#   Phase 3: redis        (분산락)
+#   Phase 3: redis        (분산락)  ← 지금 추가
 #   Phase 5: kafka        (비동기 후처리)
 #   Phase 6: prometheus, grafana (모니터링)
 #
-# 사용:  docker compose up -d
-services: {}
-
-# ── Phase 3 에서 아래 주석을 해제 ──────────────────────
-#  redis:
-#    image: redis:7-alpine
-#    ports:
-#      - "6379:6379"
+# 사용:  docker compose up -d   /   docker compose ps   /   docker compose logs -f redis
+services:
+  # ── Phase 3: 분산락용 Redis ──────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: ticketrush-redis
+    ports:
+      - "6379:6379"            # 호스트(Windows):컨테이너. 앱은 localhost:6379 로 접속
+    # appendonly no: 학습용이라 영속화 끔(락 데이터는 휘발돼도 무방, 더 빠름).
+    command: ["redis-server", "--appendonly", "no"]
+    healthcheck:               # redis 가 실제 응답 가능할 때 healthy 로 표시
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5

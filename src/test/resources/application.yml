@@ -19,9 +19,22 @@ spring:
       hibernate:
         format_sql: false
 
+  # Phase 3: 분산락 테스트는 실제 Redis 가 필요하다.
+  # IntelliJ(Windows JVM) 테스트 → localhost:6379 → Docker Desktop 의 redis 컨테이너.
+  # (비관/낙관 테스트는 redis 가 안 떠 있어도 통과 — 연결은 첫 명령 시점에 lazy)
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
 custom:
   reservation:
     hold-timeout-seconds: 300
+  redis:
+    lock:
+      lease-time-ms: 3000
+      wait-time-ms: 5000
+      retry-interval-ms: 100
 
 logging:
   level:

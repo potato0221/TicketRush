@@ -30,6 +30,12 @@ spring:
     init:
       mode: never
 
+  # Phase 3: 분산락용 Redis 접속 (docker-compose 의 redis 컨테이너)
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
 # SpringDoc / Swagger UI: http://localhost:8080/swagger-ui.html
 springdoc:
   swagger-ui:
@@ -44,6 +50,18 @@ custom:
   reservation:
     # 좌석 HOLD(임시 점유) 유효시간(초). 이 시간 안에 결제(CONFIRM) 안 하면 좌석 자동 회수 대상.
     hold-timeout-seconds: 300
+
+  # Phase 3: Redis 분산락 정책
+  redis:
+    lock:
+      # 락 점유 최대 시간(ms) = Redis key 의 TTL(PX). 이 시간이 지나면 자동 만료.
+      # → 락을 잡은 인스턴스가 죽어도 영원히 안 풀리는 데드락을 방지한다.
+      #   (단, 작업이 이 시간보다 오래 걸리면 "TTL 조기만료" 함정이 터진다 → ③에서 재현)
+      lease-time-ms: 3000
+      # 락 획득을 포기하기까지 최대 대기 시간(ms). 이 시간 안에 못 얻으면 실패 처리.
+      wait-time-ms: 5000
+      # 락 획득 재시도 간격(ms). 못 얻으면 이만큼 자고 다시 SET NX 시도(spin).
+      retry-interval-ms: 100
 
 logging:
   level:

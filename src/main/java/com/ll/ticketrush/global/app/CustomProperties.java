@@ -17,11 +17,27 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @ConfigurationProperties(prefix = "custom")
 public record CustomProperties(
-        Reservation reservation
+        Reservation reservation,
+        Redis redis            // Phase 3 에서 추가
 ) {
     /** 예매 정책 설정 */
     public record Reservation(
             /** 좌석 HOLD(임시 점유) 유효시간(초). 이 시간 내 미결제 시 좌석 회수 대상. */
             long holdTimeoutSeconds
     ) {}
+
+    /** Phase 3 — Redis 관련 설정 */
+    public record Redis(
+            Lock lock
+    ) {
+        /** 분산락 정책. application.yml 의 custom.redis.lock.* 와 매핑. */
+        public record Lock(
+                /** 락 점유 최대 시간(ms) = Redis key TTL. 만료 시 자동 해제 → 데드락 방지. */
+                long leaseTimeMs,
+                /** 락 획득 대기 최대 시간(ms). 이 시간 안에 못 얻으면 획득 실패. */
+                long waitTimeMs,
+                /** 락 획득 재시도 간격(ms). */
+                long retryIntervalMs
+        ) {}
+    }
 }
