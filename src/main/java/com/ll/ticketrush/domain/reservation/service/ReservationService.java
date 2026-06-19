@@ -11,6 +11,8 @@ import com.ll.ticketrush.global.app.CustomProperties;
 import com.ll.ticketrush.global.exceptions.GlobalException;
 import com.ll.ticketrush.global.redis.lock.RedisLockExecutor;
 import lombok.RequiredArgsConstructor;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
@@ -18,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 예매(좌석 점유) 서비스. 동일한 "좌석 점유"를 두 가지 동시성 제어 방식으로 제공한다.
@@ -35,7 +38,8 @@ public class ReservationService {
     private final SeatRepository seatRepository;
     private final ReservationRepository reservationRepository;
     private final CustomProperties props;
-    private final RedisLockExecutor lockExecutor;   // Phase 3 — Redis 분산락
+    private final RedisLockExecutor lockExecutor;   // Phase 3 ③ — 직접 구현 분산락
+    private final RedissonClient redisson;          // Phase 3 ④ — Redisson RLock
 
     /**
      * 자기 자신(프록시)을 지연 주입.
@@ -120,6 +124,44 @@ public class ReservationService {
                 "seat:" + seatId,
                 () -> self.getObject().holdSeatInTx(memberId, seatId)   // 트랜잭션은 락 안쪽, 프록시 경유
         );
+    }
+
+    /**
+     * 좌석 점유(HOLD). ★Redisson RLock 버전.
+     *
+     * <p>직접 구현(③)과 동일하게 "락이 트랜잭션을 감싼다". 다만 락 메커니즘이 Redisson 으로 바뀐다:
+     * <ul>
+     *   <li><b>watchdog</b>: tryLock 에 leaseTime 을 안 주면 TTL 30s 로 잡고 10s 마다 자동 연장
+     *       → 작업이 길어도 락이 조기만료되지 않는다(함정 a 해결). 인스턴스가 죽으면 연장이 멈춰 자동 해제.</li>
+     *   <li><b>재진입</b>: 같은 스레드가 또 잡아도 카운트만 증가(데드락 없음)</li>
+     *   <li><b>pub/sub</b>: 대기 시 폴링 대신 "락 해제" 알림을 받고 깬다</li>
+     * </ul>
+     */
+    public Reservation reserveWithRedissonLock(Long memberId, Long seatId) {
+        RLock lock = redisson.getLock("lock:seat:" + seatId);
+        long waitMs = props.redis().lock().waitTimeMs();
+
+        boolean acquired;
+        try {
+            // ★ leaseTime 인자를 안 주는 tryLock(wait, unit) → watchdog 자동연장 활성화.
+            //   (만약 tryLock(wait, lease, unit) 처럼 leaseTime 을 주면 watchdog 이 꺼진다!)
+            acquired = lock.tryLock(waitMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw GlobalException.seatNotAvailable();
+        }
+        if (!acquired) {
+            throw GlobalException.seatNotAvailable();   // waitTime 안에 못 잡음 → fail-fast
+        }
+
+        try {
+            return self.getObject().holdSeatInTx(memberId, seatId);
+        } finally {
+            // 내가 쥔 락일 때만 해제 (watchdog 도 함께 멈춤). 재진입 카운트가 0이 되면 실제 해제.
+            if (lock.isHeldByCurrentThread()) {
+                lock.unlock();
+            }
+        }
     }
 
     /** 분산락이 보호하는 임계구역의 DB 작업 (별도 트랜잭션). 락이 직렬화하므로 DB 락 불필요. */

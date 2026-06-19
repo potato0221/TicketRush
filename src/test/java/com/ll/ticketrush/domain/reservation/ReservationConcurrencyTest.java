@@ -108,6 +108,16 @@ class ReservationConcurrencyTest {
         assertThat(r.reservationRows).as("예매 row 도 1개").isEqualTo(1);
     }
 
+    @Test
+    @DisplayName("Redisson RLock(watchdog·재진입·pub/sub) — 100명 동시 예매에도 단 1건만 성공")
+    void redissonLock_preventsOverselling() throws InterruptedException {
+        Result r = runConcurrentReserve(memberId -> reservationService.reserveWithRedissonLock(memberId, seatId));
+        printResult("Redisson RLock", r);
+
+        assertThat(r.success).as("한 좌석은 한 명에게만").isEqualTo(1);
+        assertThat(r.reservationRows).as("예매 row 도 1개").isEqualTo(1);
+    }
+
     // ── 동시 예매 실행 헬퍼 (두 테스트가 공유) ─────────────────────────
     private Result runConcurrentReserve(LongConsumer reserveAction) throws InterruptedException {
         ExecutorService pool = Executors.newFixedThreadPool(CONCURRENCY);

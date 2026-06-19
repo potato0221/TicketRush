@@ -37,8 +37,10 @@ dependencies {
 
     // ── Phase 3: Redis 분산락 ─────────────────────────
     // spring-data-redis: StringRedisTemplate(SET NX PX, Lua eval) 직접 구현용.
-    // (Redisson 은 Phase 3 후반 RLock 교체 단계에서 추가한다.)
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
+    // Redisson core: RLock(watchdog·재진입·pub/sub) 교체용.
+    // starter 대신 core 를 써서 RedissonClient 빈을 RedissonConfig 에서 직접 등록(설정을 눈으로).
+    implementation 'org.redisson:redisson:3.27.2'
 
     // QueryDSL (동적 검색) — Jakarta classifier
     implementation "com.querydsl:querydsl-jpa:${queryDslVersion}:jakarta"
@@ -65,7 +67,6 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     // ── 이후 Phase 에서 추가될 의존성(주석으로 미리 표시) ─────────────
-    // Phase 3 후반: Redisson(RLock) → org.redisson:redisson-spring-boot-starter
     // Phase 5: Kafka       → spring-kafka
     // Phase 6: 모니터링      → spring-boot-starter-actuator, micrometer-registry-prometheus
     // Phase 7: 통합테스트     → org.testcontainers:junit-jupiter 등
