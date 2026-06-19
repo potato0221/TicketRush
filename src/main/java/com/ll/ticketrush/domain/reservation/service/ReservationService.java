@@ -9,6 +9,7 @@ import com.ll.ticketrush.domain.seat.entity.Seat;
 import com.ll.ticketrush.domain.seat.repository.SeatRepository;
 import com.ll.ticketrush.global.app.CustomProperties;
 import com.ll.ticketrush.global.exceptions.GlobalException;
+import com.ll.ticketrush.global.redis.lock.RedisLockExecutor;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -34,6 +35,7 @@ public class ReservationService {
     private final SeatRepository seatRepository;
     private final ReservationRepository reservationRepository;
     private final CustomProperties props;
+    private final RedisLockExecutor lockExecutor;   // Phase 3 — Redis 분산락
 
     /**
      * 자기 자신(프록시)을 지연 주입.
@@ -97,6 +99,37 @@ public class ReservationService {
                 .orElseThrow(() -> GlobalException.notFound("좌석을 찾을 수 없습니다: " + seatId));
 
         seat.hold();   // 충돌 검사는 커밋 시점에 version 비교로 일어난다
+        return saveHoldReservation(member, seat);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Phase 3 — Redis 분산락
+    // ─────────────────────────────────────────────────────────────
+
+    /**
+     * 좌석 점유(HOLD). ★Redis 분산락 버전.
+     *
+     * <p>DB 가 아니라 Redis 가 "좌석별 락 key(lock:seat:{id})"로 직렬화한다.
+     * 핵심: <b>락이 트랜잭션을 바깥에서 감싼다.</b> 락 획득(Redis) → 트랜잭션 → 커밋 → 락 해제 순.
+     * (만약 @Transactional 안에서 락을 잡으면, finally 해제가 커밋보다 먼저라 그 틈에 오버셀이 재발한다.)
+     *
+     * <p>임계구역 안은 DB 락이 필요 없다(Redis 가 이미 1명만 들여보냄) → 일반 조회로 충분.
+     */
+    public Reservation reserveWithDistributedLock(Long memberId, Long seatId) {
+        return lockExecutor.withLock(
+                "seat:" + seatId,
+                () -> self.getObject().holdSeatInTx(memberId, seatId)   // 트랜잭션은 락 안쪽, 프록시 경유
+        );
+    }
+
+    /** 분산락이 보호하는 임계구역의 DB 작업 (별도 트랜잭션). 락이 직렬화하므로 DB 락 불필요. */
+    @Transactional
+    public Reservation holdSeatInTx(Long memberId, Long seatId) {
+        Member member = findMember(memberId);
+        Seat seat = seatRepository.findById(seatId)   // 락 없는 일반 조회
+                .orElseThrow(() -> GlobalException.notFound("좌석을 찾을 수 없습니다: " + seatId));
+
+        seat.hold();
         return saveHoldReservation(member, seat);
     }
 

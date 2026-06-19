@@ -35,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ul>
  *   <li>Phase 1: 동시성 제어가 없으면 이 단언이 실패(오버셀)했다. (git 히스토리 참고)</li>
  *   <li>Phase 2: 비관적 락 / 낙관적 락 두 방식 모두 success==1 로 통과.</li>
+ *   <li>Phase 3: Redis 분산락도 success==1 로 통과. (★실제 Redis 필요 — docker compose up -d redis)</li>
  * </ul>
  */
 @SpringBootTest
@@ -92,6 +93,16 @@ class ReservationConcurrencyTest {
     void optimisticLock_preventsOverselling() throws InterruptedException {
         Result r = runConcurrentReserve(memberId -> reservationService.reserveWithOptimisticLock(memberId, seatId));
         printResult("낙관적 락(@Version + retry)", r);
+
+        assertThat(r.success).as("한 좌석은 한 명에게만").isEqualTo(1);
+        assertThat(r.reservationRows).as("예매 row 도 1개").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Redis 분산락(SET NX PX + Lua unlock) — 100명 동시 예매에도 단 1건만 성공")
+    void distributedLock_preventsOverselling() throws InterruptedException {
+        Result r = runConcurrentReserve(memberId -> reservationService.reserveWithDistributedLock(memberId, seatId));
+        printResult("Redis 분산락(직접 구현)", r);
 
         assertThat(r.success).as("한 좌석은 한 명에게만").isEqualTo(1);
         assertThat(r.reservationRows).as("예매 row 도 1개").isEqualTo(1);
