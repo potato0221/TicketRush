@@ -35,6 +35,8 @@ custom:
       lease-time-ms: 3000
       wait-time-ms: 5000
       retry-interval-ms: 100
+      # 테스트는 watchdog 연장을 빠르게 관찰하려고 1초로 단축 (1/3=약 0.33초마다 연장)
+      watchdog-timeout-ms: 1000
 
 logging:
   level:

@@ -32,12 +32,17 @@ public record CustomProperties(
     ) {
         /** 분산락 정책. application.yml 의 custom.redis.lock.* 와 매핑. */
         public record Lock(
-                /** 락 점유 최대 시간(ms) = Redis key TTL. 만료 시 자동 해제 → 데드락 방지. */
+                /** (직접구현) 락 점유 최대 시간(ms) = Redis key TTL. 만료 시 자동 해제 → 데드락 방지. */
                 long leaseTimeMs,
                 /** 락 획득 대기 최대 시간(ms). 이 시간 안에 못 얻으면 획득 실패. */
                 long waitTimeMs,
-                /** 락 획득 재시도 간격(ms). */
-                long retryIntervalMs
+                /** (직접구현) 락 획득 재시도 간격(ms). */
+                long retryIntervalMs,
+                /**
+                 * (Redisson) watchdog TTL(ms). leaseTime 없이 tryLock 하면 이 값으로 락을 잡고
+                 * 이 값의 1/3 마다 자동 연장한다. 실서비스 기본 30000, 테스트는 짧게(1000) 줘서 연장을 관찰.
+                 */
+                long watchdogTimeoutMs
         ) {}
     }
 }

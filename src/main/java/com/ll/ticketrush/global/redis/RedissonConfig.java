@@ -1,5 +1,6 @@
 package com.ll.ticketrush.global.redis;
 
+import com.ll.ticketrush.global.app.CustomProperties;
 import org.redisson.Redisson;
 import org.redisson.api.RedissonClient;
 import org.redisson.config.Config;
@@ -22,8 +23,10 @@ public class RedissonConfig {
      * destroyMethod="shutdown": 컨텍스트 종료 시 Redisson 의 netty 스레드/커넥션을 정리.
      */
     @Bean(destroyMethod = "shutdown")
-    public RedissonClient redissonClient(RedisProperties props) {
+    public RedissonClient redissonClient(RedisProperties props, CustomProperties custom) {
         Config config = new Config();
+        // watchdog TTL: leaseTime 없이 tryLock 시 이 값으로 잡고 1/3 마다 자동 연장 (기본 30s)
+        config.setLockWatchdogTimeout(custom.redis().lock().watchdogTimeoutMs());
         config.useSingleServer()                                          // 단일 노드 모드 (Phase 3)
                 .setAddress("redis://" + props.getHost() + ":" + props.getPort());
         return Redisson.create(config);
