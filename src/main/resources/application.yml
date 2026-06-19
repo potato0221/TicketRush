@@ -7,7 +7,9 @@ spring:
     active: dev
 
   datasource:
-    url: jdbc:h2:./data/ticketrush;MODE=PostgreSQL;DB_CLOSE_ON_EXIT=FALSE
+    # AUTO_SERVER=TRUE: 같은 H2 파일 DB 를 여러 프로세스가 동시에 열 수 있게(멀티 인스턴스 검증용).
+    # 첫 인스턴스가 H2 를 서버 모드로 띄우고, 둘째 인스턴스(8081)가 거기에 붙는다.
+    url: jdbc:h2:./data/ticketrush;MODE=PostgreSQL;DB_CLOSE_ON_EXIT=FALSE;AUTO_SERVER=TRUE
     username: sa
     password:
     driver-class-name: org.h2.Driver

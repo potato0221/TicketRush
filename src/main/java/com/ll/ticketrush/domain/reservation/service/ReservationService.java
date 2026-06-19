@@ -11,16 +11,20 @@ import com.ll.ticketrush.global.app.CustomProperties;
 import com.ll.ticketrush.global.exceptions.GlobalException;
 import com.ll.ticketrush.global.redis.lock.RedisLockExecutor;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 예매(좌석 점유) 서비스. 동일한 "좌석 점유"를 두 가지 동시성 제어 방식으로 제공한다.
@@ -30,6 +34,7 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@link #reserveWithOptimisticLock} — 낙관적 락(@Version)+재시도: 일단 진행, 충돌 시 재시도</li>
  * </ul>
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ReservationService {
@@ -49,6 +54,13 @@ public class ReservationService {
     private final ObjectProvider<ReservationService> self;
 
     private static final int MAX_OPTIMISTIC_RETRY = 3;
+
+    /** 어느 인스턴스가 처리했는지 로그에 찍기 위함 (멀티 인스턴스 데모). */
+    @Value("${server.port:8080}")
+    private String serverPort;
+
+    /** Phase 3 ⑤ — 대조군: JVM 로컬 락. 이 맵은 인스턴스마다 따로라 멀티 인스턴스에선 직렬화가 안 된다. */
+    private final ConcurrentHashMap<Long, ReentrantLock> localLocks = new ConcurrentHashMap<>();
 
     // ─────────────────────────────────────────────────────────────
     // Phase 2a — 비관적 락 (PESSIMISTIC_WRITE)
@@ -164,15 +176,36 @@ public class ReservationService {
         }
     }
 
+    /**
+     * 좌석 점유(HOLD). ★대조군 — JVM 로컬 락(ReentrantLock).
+     *
+     * <p>단일 인스턴스에선 완벽히 직렬화되지만, 멀티 인스턴스에선 {@link #localLocks} 맵이
+     * 인스턴스마다 따로 존재해 "8080의 락"과 "8081의 락"이 서로를 모른다 → 두 인스턴스가 동시 진입.
+     * (우리 좌석은 DB @Version 이 최후방어라 오버셀은 안 나지만, 로그를 보면 진입이 겹친다.)
+     */
+    public Reservation reserveWithLocalLock(Long memberId, Long seatId) {
+        ReentrantLock lock = localLocks.computeIfAbsent(seatId, k -> new ReentrantLock());
+        lock.lock();
+        try {
+            return self.getObject().holdSeatInTx(memberId, seatId);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** 분산락이 보호하는 임계구역의 DB 작업 (별도 트랜잭션). 락이 직렬화하므로 DB 락 불필요. */
     @Transactional
     public Reservation holdSeatInTx(Long memberId, Long seatId) {
+        // 멀티 인스턴스 검증용 로그: 두 인스턴스의 이 로그가 시간적으로 "겹치면" 동시 진입(락 실패).
+        log.info("[:{}] ▶ 임계구역 진입  seat={} member={}", serverPort, seatId, memberId);
         Member member = findMember(memberId);
         Seat seat = seatRepository.findById(seatId)   // 락 없는 일반 조회
                 .orElseThrow(() -> GlobalException.notFound("좌석을 찾을 수 없습니다: " + seatId));
 
         seat.hold();
-        return saveHoldReservation(member, seat);
+        Reservation saved = saveHoldReservation(member, seat);
+        log.info("[:{}] ◀ 임계구역 처리완료 seat={} → HELD", serverPort, seatId);
+        return saved;
     }
 
     // ─────────────────────────────────────────────────────────────

@@ -6,6 +6,7 @@ import com.ll.ticketrush.domain.reservation.dto.ReservationResponse;
 import com.ll.ticketrush.domain.reservation.dto.ReserveRequest;
 import com.ll.ticketrush.domain.reservation.entity.Reservation;
 import com.ll.ticketrush.domain.reservation.service.ReservationService;
+import com.ll.ticketrush.global.exceptions.GlobalException;
 import com.ll.ticketrush.global.msg.Msg;
 import com.ll.ticketrush.global.rsData.RsData;
 import io.swagger.v3.oas.annotations.Operation;
@@ -29,6 +30,21 @@ public class ApiV1ReservationController {
     @PostMapping
     public RsData<ReservationResponse> reserve(@Valid @RequestBody ReserveRequest req) {
         Reservation reservation = reservationService.reserve(req.memberId(), req.seatId());
+        return RsData.of(Msg.CREATED, ReservationResponse.from(reservation));
+    }
+
+    @Operation(summary = "좌석 점유 — 락 방식 선택(멀티 인스턴스 검증용). lockType=redisson|distributed|local|pessimistic")
+    @PostMapping("/concurrent")
+    public RsData<ReservationResponse> reserveConcurrent(
+            @Valid @RequestBody ReserveRequest req,
+            @RequestParam(defaultValue = "redisson") String lockType) {
+        Reservation reservation = switch (lockType) {
+            case "redisson"    -> reservationService.reserveWithRedissonLock(req.memberId(), req.seatId());
+            case "distributed" -> reservationService.reserveWithDistributedLock(req.memberId(), req.seatId());
+            case "local"       -> reservationService.reserveWithLocalLock(req.memberId(), req.seatId());
+            case "pessimistic" -> reservationService.reserve(req.memberId(), req.seatId());
+            default -> throw GlobalException.badRequest("알 수 없는 lockType: " + lockType);
+        };
         return RsData.of(Msg.CREATED, ReservationResponse.from(reservation));
     }
 
