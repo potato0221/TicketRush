@@ -20,6 +20,8 @@ public enum CodeMsg {
     SEAT_NOT_AVAILABLE("409-2", "이미 선택되었거나 판매된 좌석입니다."),
     RESERVATION_EXPIRED("409-3", "예매 점유 시간이 만료되었습니다."),
     ALREADY_PAID("409-4", "이미 결제된 예매입니다."),
+    // ── Phase 4B 대기열 ───────────────────────────
+    QUEUE_NOT_ADMITTED("429-1", "대기열 입장 차례가 아닙니다. 순번을 기다려 주세요."),
     INTERNAL_ERROR("500-1", "서버 내부 오류가 발생했습니다.");
 
     private final String code;
