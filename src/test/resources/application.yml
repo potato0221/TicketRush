@@ -18,6 +18,8 @@ spring:
     properties:
       hibernate:
         format_sql: false
+        # Phase 4 ① — 실제 DB 쿼리 수를 Statistics 로 세서 "캐시 없이 = 매 조회 DB 직격"을 박제한다.
+        generate_statistics: true
 
   # Phase 3: 분산락 테스트는 실제 Redis 가 필요하다.
   # IntelliJ(Windows JVM) 테스트 → localhost:6379 → Docker Desktop 의 redis 컨테이너.
