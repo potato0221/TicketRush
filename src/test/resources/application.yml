@@ -39,6 +39,11 @@ custom:
       retry-interval-ms: 100
       # 테스트는 watchdog 연장을 빠르게 관찰하려고 1초로 단축 (1/3=약 0.33초마다 연장)
       watchdog-timeout-ms: 1000
+  # Phase 4B 대기열. 테스트는 lease 를 짧게(1초) 줘서 "유령 슬롯 자동 회수"를 빠르게 관찰.
+  queue:
+    admission-limit: 10
+    poll-interval-ms: 20
+    admission-lease-ms: 1000
 
 logging:
   level:

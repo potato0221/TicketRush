@@ -74,6 +74,15 @@ custom:
   demo:
     critical-section-sleep-ms: 0
 
+  # Phase 4B 대기열(입장 제어)
+  queue:
+    # 동시 입장 정원. 이 수만큼만 예매 처리계에 동시 진입.
+    admission-limit: 100
+    # 입장 대기 폴링 간격(ms).
+    poll-interval-ms: 200
+    # 입장 유효시간(ms). leave 못 하고 사라진 유령 슬롯이 이 시간 뒤 자동 회수.
+    admission-lease-ms: 30000
+
 logging:
   level:
     org.hibernate.SQL: debug
