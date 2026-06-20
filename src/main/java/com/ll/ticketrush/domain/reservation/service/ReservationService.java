@@ -59,6 +59,14 @@ public class ReservationService {
     @Value("${server.port:8080}")
     private String serverPort;
 
+    /**
+     * Phase 3 ⑤ 데모 전용 — 임계구역 인위적 지연(ms). 기본 0 → 평상시/테스트엔 영향 없음.
+     * 멀티 인스턴스 검증 때만 program arg 로 켠다: {@code --custom.demo.critical-section-sleep-ms=50}
+     * 임계구역을 넓혀, 두 콘솔의 진입~이탈 구간이 "겹치는지"를 타임스탬프로 또렷하게 보이게 한다.
+     */
+    @Value("${custom.demo.critical-section-sleep-ms:0}")
+    private long demoCriticalSleepMs;
+
     /** Phase 3 ⑤ — 대조군: JVM 로컬 락. 이 맵은 인스턴스마다 따로라 멀티 인스턴스에선 직렬화가 안 된다. */
     private final ConcurrentHashMap<Long, ReentrantLock> localLocks = new ConcurrentHashMap<>();
 
@@ -196,16 +204,34 @@ public class ReservationService {
     /** 분산락이 보호하는 임계구역의 DB 작업 (별도 트랜잭션). 락이 직렬화하므로 DB 락 불필요. */
     @Transactional
     public Reservation holdSeatInTx(Long memberId, Long seatId) {
-        // 멀티 인스턴스 검증용 로그: 두 인스턴스의 이 로그가 시간적으로 "겹치면" 동시 진입(락 실패).
+        // 멀티 인스턴스 검증용 로그: 두 인스턴스의 진입~이탈 구간이 시간적으로 "겹치면" 동시 진입(락 실패).
         log.info("[:{}] ▶ 임계구역 진입  seat={} member={}", serverPort, seatId, memberId);
-        Member member = findMember(memberId);
-        Seat seat = seatRepository.findById(seatId)   // 락 없는 일반 조회
-                .orElseThrow(() -> GlobalException.notFound("좌석을 찾을 수 없습니다: " + seatId));
+        try {
+            sleepForDemo();   // 데모(>0) 시에만 임계구역을 넓혀 콘솔 타임스탬프로 겹침을 눈에 보이게
+            Member member = findMember(memberId);
+            Seat seat = seatRepository.findById(seatId)   // 락 없는 일반 조회
+                    .orElseThrow(() -> GlobalException.notFound("좌석을 찾을 수 없습니다: " + seatId));
 
-        seat.hold();
-        Reservation saved = saveHoldReservation(member, seat);
-        log.info("[:{}] ◀ 임계구역 처리완료 seat={} → HELD", serverPort, seatId);
-        return saved;
+            seat.hold();
+            Reservation saved = saveHoldReservation(member, seat);
+            log.info("[:{}] ◀ 임계구역 처리완료 seat={} → HELD", serverPort, seatId);
+            return saved;
+        } catch (RuntimeException e) {
+            // 실패도 이탈을 찍어 진입↔이탈 괄호를 맞춘다(좌석이 이미 HELD 면 seatNotAvailable).
+            // ※ 낙관락 충돌(local 대조군)은 커밋 시점=이 메서드 바깥이라 여기서 안 잡힘 → 진입 로그 겹침으로 판단.
+            log.info("[:{}] ◀ 임계구역 이탈(실패) seat={} ({})", serverPort, seatId, e.getClass().getSimpleName());
+            throw e;
+        }
+    }
+
+    /** Phase 3 ⑤ 데모 전용 지연. demoCriticalSleepMs 가 0 이하면 아무것도 안 한다(평상시 경로 무변경). */
+    private void sleepForDemo() {
+        if (demoCriticalSleepMs <= 0) return;
+        try {
+            Thread.sleep(demoCriticalSleepMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     // ─────────────────────────────────────────────────────────────
