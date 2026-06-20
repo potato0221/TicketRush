@@ -112,4 +112,38 @@ class WaitingQueueTest {
         // 이미 줄 선 사람은 다시 호출해도 순번 유지(새치기 방지)
         assertThat(queue.enqueue(PERF, 11L)).as("재요청해도 순번 유지").isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("② 입장 순서 — 뒷번호는 앞번호를 절대 앞지르지 못한다(실무에서 터지는 새치기 버그 방어)")
+    void admission_isStrictlyFifo_noCutting() {
+        int n = admissionLimit + 2;                 // 정원보다 2명 많게(정원 초과 상황까지)
+        for (long m = 1; m <= n; m++) {
+            queue.enqueue(PERF, m);                  // 1..n 순서대로 줄 섬
+        }
+
+        // (1) 아직 맨 앞(1)이 입장 안 했는데 뒷사람(2)이 먼저 들어가려 하면 거부
+        assertThat(queue.tryEnter(PERF, 2L))
+                .as("앞사람(1)이 있는데 2가 새치기 시도 → 거부").isFalse();
+
+        // (2) 맨 앞부터 순서대로만 입장 (정원만큼)
+        for (long m = 1; m <= admissionLimit; m++) {
+            assertThat(queue.tryEnter(PERF, m))
+                    .as(m + "번은 자기 차례(front)라 입장").isTrue();
+        }
+
+        // (3) 정원이 꽉 참. front 는 이제 (limit+1). 그래도:
+        long earlier = admissionLimit + 1L;         // 앞번호
+        long later = admissionLimit + 2L;           // 뒷번호
+        assertThat(queue.tryEnter(PERF, later))
+                .as("뒷번호는 front 가 아니라 거부").isFalse();
+        assertThat(queue.tryEnter(PERF, earlier))
+                .as("앞번호라도 정원이 꽉 차면 대기").isFalse();
+
+        // (4) 한 자리 비면 → 뒷번호가 아니라 '앞번호'가 들어간다 (새치기 불가)
+        queue.leave(PERF, 1L);
+        assertThat(queue.tryEnter(PERF, later))
+                .as("자리 났어도 뒷번호는 여전히 거부(앞번호 우선)").isFalse();
+        assertThat(queue.tryEnter(PERF, earlier))
+                .as("빈 자리는 앞번호 차지 → 입장 순서 == 줄 순서").isTrue();
+    }
 }
