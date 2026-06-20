@@ -8,6 +8,7 @@ import com.ll.ticketrush.domain.seat.entity.Seat;
 import com.ll.ticketrush.domain.seat.entity.SeatGrade;
 import com.ll.ticketrush.domain.seat.repository.SeatRepository;
 import com.ll.ticketrush.domain.seat.service.SeatService;
+import com.ll.ticketrush.global.redis.CacheConfig;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
@@ -16,20 +17,23 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.cache.CacheManager;
 
 import java.time.LocalDateTime;
+import java.util.Objects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Phase 4 ① — "캐시 없이 = 매 조회가 DB 직격" 을 박제한다.
+ * Phase 4 ①→② — 좌석맵 조회의 DB 직격을, Redis 캐싱으로 1회로 줄인다.
  *
- * <p>좌석맵 조회({@link SeatService#findByPerformance})는 변하지 않는 데이터를 반복해서 읽는다.
- * 그런데 캐시가 없으면 <b>읽기 N번 = DB SELECT N번</b> 으로 선형 증가한다.
- * 실서비스에선 예매 오픈 순간 수만 명이 같은 좌석맵을 새로고침 → 수만 쿼리가 한 DB로 몰린다(thundering herd).
+ * <ul>
+ *   <li>① 캐시 없이(repo 직접): 조회 N번 = DB SELECT N번 (선형 직격, thundering herd 의 축소판)</li>
+ *   <li>② 캐싱(@Cacheable): 조회 N번 = DB SELECT 1번 (첫 miss 만 DB, 나머지는 Redis 히트)</li>
+ * </ul>
  *
- * <p>이 테스트는 Hibernate {@link Statistics} 로 실제 JDBC 쿼리 수를 세서 그 선형성을 못박는다.
- * Phase 4 ②(@Cacheable) 도입 후엔 같은 시나리오에서 쿼리 수가 1로 떨어지는 것으로 대조한다.
+ * <p>★실제 Redis 필요 (docker compose up -d redis). 직전 실행의 캐시가 남으면 첫 조회가 히트되므로
+ * {@code @BeforeEach} 에서 캐시를 비운다.
  */
 @SpringBootTest
 class SeatReadCacheTest {
@@ -39,6 +43,7 @@ class SeatReadCacheTest {
     @Autowired PerformanceRepository performanceRepository;
     @Autowired SeatRepository seatRepository;
     @Autowired EntityManagerFactory emf;
+    @Autowired CacheManager cacheManager;
 
     private static final int SEAT_COUNT = 100;
     private static final int READS = 30;   // 같은 좌석맵을 30번 조회(= 사용자 30번 새로고침)
@@ -62,26 +67,54 @@ class SeatReadCacheTest {
                     .build());
         }
         performanceId = performance.getId();
+
+        // 직전 실행 잔여 캐시 제거 → 첫 조회가 확실히 miss(DB) 되도록
+        Objects.requireNonNull(cacheManager.getCache(CacheConfig.SEAT_MAP)).clear();
+        Objects.requireNonNull(cacheManager.getCache(CacheConfig.AVAILABLE_COUNT)).clear();
     }
 
     @Test
-    @DisplayName("캐시 없음 — 좌석맵을 30번 조회하면 DB SELECT 도 30번(선형 직격)")
+    @DisplayName("① 캐시 없이(repo 직접) — 좌석맵 30번 조회 = DB SELECT 30번(선형 직격)")
     void noCache_everyReadHitsDb() {
-        Statistics stats = emf.unwrap(SessionFactory.class).getStatistics();
-        stats.clear();   // 셋업(시드) 쿼리는 빼고, 순수 조회만 센다
+        Statistics stats = statistics();
+        stats.clear();
 
         for (int i = 0; i < READS; i++) {
-            seatService.findByPerformance(performanceId);
+            seatRepository.findByPerformanceIdOrderBySectionAscRowNoAscSeatNoAsc(performanceId);
         }
 
-        long queryCount = stats.getPrepareStatementCount();   // 실제로 DB 로 나간 JDBC 문장 수
-        System.out.println("════════ 캐시 없이 좌석맵 조회 ════════");
-        System.out.println(" 조회 횟수      : " + READS);
-        System.out.println(" 실제 DB 쿼리 수: " + queryCount + "   (캐시 있으면 1 이어야 함)");
-        System.out.println("═════════════════════════════════════");
-
+        long queryCount = stats.getPrepareStatementCount();
+        print("캐시 없이(repo 직접)", queryCount);
         assertThat(queryCount)
-                .as("캐시가 없으니 조회 1번당 DB SELECT 1번 — 선형으로 DB 를 때린다(오픈 순간 thundering herd)")
+                .as("캐시가 없으니 조회 1번당 DB SELECT 1번 — 선형으로 DB 를 때린다")
                 .isEqualTo(READS);
+    }
+
+    @Test
+    @DisplayName("② 캐싱(@Cacheable) — 좌석맵 30번 조회 = DB SELECT 1번(첫 miss 만)")
+    void withCache_readsHitDbOnce() {
+        Statistics stats = statistics();
+        stats.clear();
+
+        for (int i = 0; i < READS; i++) {
+            seatService.findByPerformance(performanceId);   // 첫 호출만 miss→DB, 이후는 Redis 히트
+        }
+
+        long queryCount = stats.getPrepareStatementCount();
+        print("캐싱(@Cacheable, Redis)", queryCount);
+        assertThat(queryCount)
+                .as("첫 호출만 DB, 나머지 29번은 Redis 캐시 히트 → DB 쿼리는 1번")
+                .isEqualTo(1);
+    }
+
+    private Statistics statistics() {
+        return emf.unwrap(SessionFactory.class).getStatistics();
+    }
+
+    private void print(String label, long queryCount) {
+        System.out.println("════════ " + label + " ════════");
+        System.out.println(" 조회 횟수      : " + READS);
+        System.out.println(" 실제 DB 쿼리 수: " + queryCount);
+        System.out.println("═════════════════════════════════════");
     }
 }

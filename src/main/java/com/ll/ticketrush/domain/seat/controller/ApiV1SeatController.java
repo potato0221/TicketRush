@@ -24,10 +24,7 @@ public class ApiV1SeatController {
     @Operation(summary = "회차 좌석 전체 조회")
     @GetMapping
     public RsData<List<SeatResponse>> list(@PathVariable Long performanceId) {
-        List<SeatResponse> data = seatService.findByPerformance(performanceId).stream()
-                .map(SeatResponse::from)
-                .toList();
-        return RsData.success(data);
+        return RsData.success(seatService.findByPerformance(performanceId));
     }
 
     @Operation(summary = "회차 잔여 좌석 수")
