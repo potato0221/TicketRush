@@ -9,6 +9,7 @@ import com.ll.ticketrush.domain.seat.entity.Seat;
 import com.ll.ticketrush.domain.seat.repository.SeatRepository;
 import com.ll.ticketrush.global.app.CustomProperties;
 import com.ll.ticketrush.global.exceptions.GlobalException;
+import com.ll.ticketrush.global.redis.CacheConfig;
 import com.ll.ticketrush.global.redis.lock.RedisLockExecutor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -16,9 +17,13 @@ import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -45,6 +50,7 @@ public class ReservationService {
     private final CustomProperties props;
     private final RedisLockExecutor lockExecutor;   // Phase 3 ③ — 직접 구현 분산락
     private final RedissonClient redisson;          // Phase 3 ④ — Redisson RLock
+    private final CacheManager cacheManager;        // Phase 4 ④ — 점유 후 좌석 캐시 무효화
 
     /**
      * 자기 자신(프록시)을 지연 주입.
@@ -252,7 +258,43 @@ public class ReservationService {
                 .status(ReservationStatus.HOLD)
                 .expiresAt(expiresAt)
                 .build();
-        return reservationRepository.save(reservation);
+        Reservation saved = reservationRepository.save(reservation);
+
+        // Phase 4 ④ — 좌석 상태가 바뀌었으니 그 회차의 캐시(좌석맵/잔여수)를 무효화한다.
+        // seat.getPerformance() 는 LAZY 지만 지금은 트랜잭션 안이라 안전하게 로딩된다.
+        evictSeatCachesAfterCommit(seat.getPerformance().getId());
+        return saved;
+    }
+
+    /**
+     * Phase 4 ④ — 캐시 무효화를 "커밋 이후"로 미룬다.
+     * <p>커밋 *전*에 비우면, 그 틈에 들어온 조회가 아직 안 바뀐 DB 값을 다시 캐싱해 stale 이 재발한다
+     * (cache-aside race). 그래서 {@link TransactionSynchronization#afterCommit()} 에서 비운다.
+     * 트랜잭션이 없으면(이론상) 즉시 비운다.
+     */
+    private void evictSeatCachesAfterCommit(Long performanceId) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    evictSeatCaches(performanceId);
+                }
+            });
+        } else {
+            evictSeatCaches(performanceId);
+        }
+    }
+
+    private void evictSeatCaches(Long performanceId) {
+        evict(CacheConfig.SEAT_MAP, performanceId);
+        evict(CacheConfig.AVAILABLE_COUNT, performanceId);
+    }
+
+    private void evict(String cacheName, Object key) {
+        Cache cache = cacheManager.getCache(cacheName);
+        if (cache != null) {
+            cache.evict(key);
+        }
     }
 
     @Transactional(readOnly = true)

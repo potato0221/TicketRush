@@ -27,19 +27,15 @@ import java.util.Objects;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Phase 4 ③ — 캐싱이 만든 새 문제: <b>stale(정합성)</b> 을 박제한다.
+ * Phase 4 ④ — {@code @CacheEvict}(커밋 후 무효화)로 ③의 stale 을 잡았음을 검증하는 회귀 가드.
  *
- * <p>②에서 "갱신 시 무효화"를 일부러 넣지 않았다. 그래서:
- * <pre>
- *   캐시 채움(잔여=N) → 좌석 점유(DB 잔여=N-1) → 다시 조회 → 여전히 N (캐시가 거짓말)
- * </pre>
- * 빠르지만 틀린 값. 티켓팅에선 "매진인데 남았다고 표시 → 클릭하면 실패"로 이어진다.
- * → ④에서 {@code @CacheEvict} 로 점유 시 캐시를 깨 해결한다.
+ * <p>③에서는 "점유해도 캐시가 옛값"이었다(stale 박제). 이제 점유 커밋 후 해당 회차 캐시를 비우므로
+ * 다음 조회는 miss→DB 로 가 <b>캐시와 DB 가 일치</b>한다.
  *
  * <p>★실제 Redis 필요 (docker compose up -d redis).
  */
 @SpringBootTest
-class SeatCacheStaleTest {
+class SeatCacheConsistencyTest {
 
     @Autowired SeatService seatService;
     @Autowired ReservationService reservationService;
@@ -58,7 +54,7 @@ class SeatCacheStaleTest {
     @BeforeEach
     void setUp() {
         Concert concert = concertRepository.save(Concert.builder()
-                .title("stale 테스트 공연").artist("tester").build());
+                .title("정합성 테스트 공연").artist("tester").build());
         Performance performance = performanceRepository.save(Performance.builder()
                 .concert(concert).venue("테스트홀")
                 .startAt(LocalDateTime.now().plusDays(1))
@@ -81,44 +77,43 @@ class SeatCacheStaleTest {
     }
 
     @Test
-    @DisplayName("③ 잔여수 stale — 좌석을 점유해도 캐시는 옛 잔여수를 계속 내놓는다")
-    void availableCount_isStaleAfterReserve() {
+    @DisplayName("④ 잔여수 정합성 — 점유 후 캐시 무효화되어 조회가 DB 와 일치(N-1)")
+    void availableCount_freshAfterReserve() {
         long before = seatService.countAvailable(performanceId);   // 캐시 채움(=10)
         assertThat(before).isEqualTo(SEAT_COUNT);
 
-        reservationService.reserve(memberId, firstSeatId);          // 좌석 1개 점유 → DB 잔여=9
+        reservationService.reserve(memberId, firstSeatId);          // 점유 → 커밋 후 캐시 evict
 
-        long cached = seatService.countAvailable(performanceId);    // 캐시 히트 → 여전히 10
+        long cached = seatService.countAvailable(performanceId);    // miss→DB → 9
         long dbActual = seatRepository.countByPerformanceIdAndStatus(performanceId, SeatStatus.AVAILABLE);
 
-        System.out.println("════════ 잔여수 stale ════════");
-        System.out.println(" 캐시가 주는 값 : " + cached + "   (옛값)");
-        System.out.println(" DB 실제 값     : " + dbActual + "   (진실)");
-        System.out.println("══════════════════════════════");
+        System.out.println("════════ 잔여수 정합성 ════════");
+        System.out.println(" 조회 값  : " + cached);
+        System.out.println(" DB 실제  : " + dbActual);
+        System.out.println("═══════════════════════════════");
 
-        assertThat(cached).as("캐시는 점유 전 옛값(stale) 을 그대로 내놓는다").isEqualTo(before);
-        assertThat(dbActual).as("DB 는 1 줄었다(진실)").isEqualTo(before - 1);
-        assertThat(cached).as("→ 캐시와 DB 가 어긋남(정합성 깨짐)").isNotEqualTo(dbActual);
+        assertThat(cached).as("점유 후 캐시가 비워져 신선한 값").isEqualTo(before - 1);
+        assertThat(cached).as("캐시와 DB 가 일치(정합성 복구)").isEqualTo(dbActual);
     }
 
     @Test
-    @DisplayName("③ 좌석맵 stale — 점유된 좌석이 캐시에선 여전히 AVAILABLE 로 보인다")
-    void seatMap_isStaleAfterReserve() {
+    @DisplayName("④ 좌석맵 정합성 — 점유한 좌석이 조회에서 HELD 로 반영된다")
+    void seatMap_freshAfterReserve() {
         seatService.findByPerformance(performanceId);               // 캐시 채움(seat#1 = AVAILABLE)
 
-        reservationService.reserve(memberId, firstSeatId);          // seat#1 점유 → DB=HELD
+        reservationService.reserve(memberId, firstSeatId);          // seat#1 점유 → 커밋 후 evict
 
         SeatStatus cachedStatus = seatService.findByPerformance(performanceId).stream()
                 .filter(s -> s.id().equals(firstSeatId)).findFirst()
                 .map(SeatResponse::status).orElseThrow();
         SeatStatus dbStatus = seatRepository.findById(firstSeatId).orElseThrow().getStatus();
 
-        System.out.println("════════ 좌석맵 stale ════════");
-        System.out.println(" 캐시 속 seat#1 : " + cachedStatus + "   (옛값)");
-        System.out.println(" DB 속 seat#1   : " + dbStatus + "   (진실)");
-        System.out.println("══════════════════════════════");
+        System.out.println("════════ 좌석맵 정합성 ════════");
+        System.out.println(" 조회 속 seat#1 : " + cachedStatus);
+        System.out.println(" DB 속 seat#1   : " + dbStatus);
+        System.out.println("═══════════════════════════════");
 
-        assertThat(cachedStatus).as("캐시 좌석맵은 점유 사실을 모른다").isEqualTo(SeatStatus.AVAILABLE);
-        assertThat(dbStatus).as("DB 는 이미 HELD").isEqualTo(SeatStatus.HELD);
+        assertThat(cachedStatus).as("점유가 좌석맵 조회에 반영됨").isEqualTo(SeatStatus.HELD);
+        assertThat(cachedStatus).as("캐시와 DB 가 일치").isEqualTo(dbStatus);
     }
 }
