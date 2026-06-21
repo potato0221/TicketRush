@@ -26,16 +26,17 @@ docker run --rm -i -e BASE_URL=http://host.docker.internal:8080 -e LOCK_TYPE=red
 - `✓/✗ checks` — 우리가 건 검증(상태코드 등) 통과율
 - 맨 끝 `thresholds` ✓/✗ — SLA 통과 여부
 
-## before/after 측정 방법
-캐시·락 같은 최적화의 효과는 **그 커밋 전/후로 같은 스크립트를 돌려** 비교한다(=git 히스토리를 타임머신으로).
+## before/after 측정 방법 (캐시 토글로 간단히)
+캐시 효과는 **토글만 끄고/켜고** 같은 스크립트를 돌려 비교한다(git 체크아웃 불필요).
 
 ```
-# 예: 캐시(Phase 4A) 효과
-git stash && git checkout <Phase 4A 직전 커밋>   # 캐시 OFF 상태
-# 앱 재시작 → seat-read.js 실행 → p95/throughput 기록 (BEFORE)
-git checkout main                                # 캐시 ON
-# 앱 재시작 → seat-read.js 실행 → 기록 (AFTER)
+# BEFORE — 캐시 OFF 로 앱 실행 (IntelliJ Run config Program arguments 또는 CLI)
+#   --custom.cache.enabled=false
+# 앱 재시작 → seat-read.js 실행 → p95/throughput 기록 (캐시 OFF)
+
+# AFTER — 캐시 ON(기본값) 로 앱 실행 → seat-read.js → 기록 (캐시 ON)
 ```
+> (다른 Phase 효과는 그 커밋 전/후 체크아웃해 같은 스크립트를 돌리는 "git 타임머신"으로.)
 
 | 시나리오 | 구현 | p95 | p99 | throughput | error |
 |---|---|---|---|---|---|

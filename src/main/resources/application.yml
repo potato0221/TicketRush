@@ -137,6 +137,11 @@ custom:
     # 예매 확정 사건을 싣는 토픽. 알림/정산/통계 컨슈머가 각자 구독.
     reservation-confirmed-topic: reservation.confirmed
 
+  # Phase 6 ⑤: 캐시 토글. false 로 재시작하면 좌석 조회 캐시를 끄고 매번 DB 직격
+  #   → k6 로 "캐시 OFF" before 수치를 측정(before/after 비교표 완성). 실행: --custom.cache.enabled=false
+  cache:
+    enabled: true
+
   # Phase 4B 대기열(입장 제어)
   queue:
     # 동시 입장 정원. 이 수만큼만 예매 처리계에 동시 진입.
