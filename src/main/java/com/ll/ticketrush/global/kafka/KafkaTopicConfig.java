@@ -30,4 +30,18 @@ public class KafkaTopicConfig {
                 .replicas(1)
                 .build();
     }
+
+    /**
+     * Phase 5 ④ — 죽은 편지함(DLT). 재시도 소진된 실패 레코드가 여기로 격리된다.
+     * DeadLetterPublishingRecoverer 가 기본적으로 "원본과 같은 파티션 번호"로 보내므로
+     * 원본과 동일한 파티션 수(3)로 만들어 둔다.
+     */
+    @Bean
+    public NewTopic reservationConfirmedDltTopic(
+            @Value("${custom.kafka.reservation-confirmed-topic}") String topic) {
+        return TopicBuilder.name(topic + ".DLT")
+                .partitions(3)
+                .replicas(1)
+                .build();
+    }
 }

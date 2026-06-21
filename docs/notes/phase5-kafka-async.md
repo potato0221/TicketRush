@@ -178,4 +178,55 @@ firstSeen(scope, reservationId):  SET idem:{scope}:{id} 1 NX EX 6h
 멱등 키는 Redis(6h TTL)에 남는데 H2 mem 은 매 실행 id 리셋 → 이전 실행 키가 새 실행을 "중복"으로 오판.
 → 테스트 setUp 에서 해당 `idem:*:reservationId` 삭제. (멱등 저장소 위생 문제를 그대로 체험)
 
-## ④ 대안 비교 / 면접 포인트(Outbox·dual-write) — *(작성 예정)*
+## ④ 대안 비교 / 면접 포인트
+
+### 1) 컨슈머 실패 → 재시도 + DLT (구현함)
+```
+처리 실패 → FixedBackOff(1s, 2회) 재시도(총 3회) → 그래도 실패 → reservation.confirmed.DLT 로 격리
+```
+- **왜**: (1) 독성 메시지가 파티션을 영구히 막는 것 방지(원본은 넘어감) (2) 실패 유실 방지(한곳에 모임) (3) 원인 수정 후 재처리(replay).
+- `DefaultErrorHandler` + `DeadLetterPublishingRecoverer` 빈 1개 → Boot 가 리스너 팩토리에 자동 연결.
+- 역직렬화 실패(독성 JSON)도 `ErrorHandlingDeserializer` 와 협력해 같은 경로로 DLT.
+- 검증: `DltRoutingTest` — 격리 토픽에 실패 컨슈머 → 3회 시도 후 .DLT 도착(캡처 컨슈머 래치).
+
+### 2) dual-write 문제와 Outbox (인지만, 미구현)
+우리 구조: DB 커밋(AFTER_COMMIT) → Kafka send. **"커밋 성공 직후 send 실패"** 면 결제는 됐는데 후처리 사건은 유실.
+DB 와 Kafka 는 한 원자 트랜잭션이 아니다(=dual-write).
+- **Outbox 패턴**: 이벤트를 *결제와 같은 트랜잭션*으로 `outbox` 테이블에 INSERT(원자성 확보) → 별도 릴레이가
+  폴링/CDC 로 읽어 Kafka 발행 → 성공 표시. "DB 에 적었으면 언젠가 반드시 발행"이 보장됨.
+- 트레이드오프: 폴링 지연/추가 테이블/릴레이 운영. 그래서 이 학습 단계선 한계만 인지하고 보류(필요 시 도입).
+
+### 3) at-least-once vs exactly-once
+- Kafka 도 트랜잭셔널 프로듀서 + `read_committed` 로 exactly-once(EOS) 가능. 단 성능/복잡도 비용 큼.
+- 실무 표준은 **at-least-once + 멱등 컨슈머**(우리 선택, ③). "중복은 오되 효과는 한 번"이 더 싸고 견고.
+
+### 4) 순서 보장의 진실
+- 보장 범위 = **파티션 내부만**. 키(performanceId)로 같은 회차를 같은 파티션에 모아야 순서 의미.
+- 주의: 프로듀서 재시도 시 순서 꼬임 방지하려면 `enable.idempotence=true`(+ `max.in.flight≤5`). 전역 순서는 불가(파티션 1개로 몰면 병렬성 0).
+
+### 5) 컨슈머 스케일링
+- 한 그룹의 **동시성 상한 = 파티션 수**. 컨슈머 인스턴스 > 파티션이면 남는 컨슈머는 논다.
+- 처리량 늘리려면 파티션을 늘림(단, 키-순서 분포가 바뀜). → 파티션 수 설계는 "병렬성 vs 순서"의 균형.
+
+### 면접 Q&A 대본
+- *"이벤트 발행했으니 비동기 아니에요?"* → 기본 `@EventListener` 는 동기·같은 트랜잭션. 분리는 스레드/브로커가 결정.
+- *"왜 @Async 말고 Kafka?"* → 유실방지·재시도·순서·fan-out·재처리가 동시에 필요할 때. 인메모리 비동기는 앱 죽으면 증발.
+- *"중복 처리 어떻게 막아요?"* → at-least-once 전제 + 멱등키(Redis SET NX). exactly-once 는 비싸서 보통 안 씀.
+- *"결제와 이벤트 발행 원자성?"* → dual-write 한계 인정 → Outbox 로 해결(같은 트랜잭션에 outbox INSERT).
+- *"실패 메시지는?"* → 재시도 후 DLT 격리 → 파티션 안 막힘·유실 없음·재처리 가능.
+- *"순서 보장?"* → 파티션 내부만. 키로 같은 단위를 같은 파티션에. 전역 순서는 트레이드오프.
+
+---
+
+## Phase 5 종합 — before/after
+
+| 항목 | ① 동기 후처리 | ②③④ Kafka |
+|---|---|---|
+| pay() 지연 | 후처리 합산(+330ms) | 즉시 반환(발행만) |
+| 후처리 실패 영향 | **결제 롤백**(핵심 죽음) | 결제 무관, DLT 격리 |
+| 유실 | 앱 죽으면 증발 | 디스크 로그 보존 |
+| 중복 | — | at-least-once + 멱등으로 1회 효과 |
+| 순서 | — | 파티션 키(performanceId) |
+| 확장 | JVM 내부만 | 그룹별 fan-out + 파티션 스케일 |
+
+**관통 교훈**: "핵심 트랜잭션과 비핵심 후처리의 운명을 끊어라(decouple)." 끊는 도구가 동기→@TransactionalEventListener→Kafka 로 갈수록 강해진다.
