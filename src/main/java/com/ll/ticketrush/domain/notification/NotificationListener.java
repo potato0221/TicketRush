@@ -36,7 +36,7 @@ public class NotificationListener {
 
     @KafkaListener(
             topics = "${custom.kafka.reservation-confirmed-topic}",
-            groupId = "notification")
+            groupId = "${custom.kafka.notification-group:notification}")  // 운영=notification, 테스트=랜덤(컨텍스트 충돌 방지)
     public void on(ReservationConfirmedEvent e) {
         // ★멱등 가드: 이미 발송한 예매면 건너뛴다(at-least-once 중복 방어)
         if (!idempotency.firstSeen("notification", e.reservationId())) {

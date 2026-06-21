@@ -117,7 +117,7 @@ class ConfirmPostProcessingKafkaTest {
         // pay() 는 이미 반환됨 = Kafka 로 메시지만 떨궜을 뿐, 통계 집계는 아직 끝나지 않았을 수 있다.
 
         // 별도 컨슈머가 메시지를 받아 집계할 때까지 "기다려" 관찰한다(비동기의 증거).
-        await().atMost(Duration.ofSeconds(15))
+        await().atMost(Duration.ofSeconds(20))
                 .untilAsserted(() -> assertThat(salesStatListener.soldCount())
                         .as("Kafka 통계 컨슈머가 확정 사건을 비동기로 수신해 집계").isGreaterThan(statBefore));
 

@@ -39,9 +39,11 @@ spring:
       acks: all
     consumer:
       group-id: ticketrush-test
-      # earliest: 테스트에서 "컨슈머 파티션 할당 완료 전에 메시지를 보내 놓치는" 레이스를 피한다.
-      #   (latest 면 구독 직후 도착분만 받아 타이밍에 따라 메시지를 놓쳐 테스트가 멈출 수 있음)
-      auto-offset-reset: earliest
+      # ★latest: 컨슈머 그룹이 컨텍스트마다 랜덤(아래 custom.kafka.*-group)이라, earliest 면
+      #   매 컨텍스트가 토픽 전체 히스토리를 재독(여러 컨텍스트 동시 = thundering herd → 느림/타임아웃).
+      #   컨슈머는 컨텍스트 기동 시 이미 할당돼 있고 테스트 produce 는 한참 뒤라 누락 레이스가 없으므로
+      #   latest 로 "이번 실행의 새 메시지만" 받아 빠르고 안정적이다.
+      auto-offset-reset: latest
       enable-auto-commit: false
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
@@ -57,6 +59,12 @@ custom:
     hold-timeout-seconds: 300
   kafka:
     reservation-confirmed-topic: reservation.confirmed
+    # ★컨슈머 그룹을 컨텍스트마다 유니크하게(${random.uuid}는 컨텍스트 생성 시마다 새 값).
+    # 여러 @SpringBootTest 컨텍스트가 동시에 살아있어도 같은 그룹으로 파티션을 나눠갖지 않게 →
+    # "메시지가 다른 컨텍스트 컨슈머로 새서 soldCount 안 오르는" 충돌 방지. (운영은 고정 그룹명)
+    notification-group: notification-${random.uuid}
+    settlement-group: settlement-${random.uuid}
+    stats-group: stats-${random.uuid}
   redis:
     lock:
       lease-time-ms: 3000

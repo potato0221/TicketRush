@@ -27,7 +27,7 @@ public class SettlementListener {
 
     @KafkaListener(
             topics = "${custom.kafka.reservation-confirmed-topic}",
-            groupId = "settlement")
+            groupId = "${custom.kafka.settlement-group:settlement}")  // 운영=settlement, 테스트=랜덤
     public void on(ReservationConfirmedEvent e) {
         if (!idempotency.firstSeen("settlement", e.reservationId())) {
             log.info("[정산] 중복 전달 감지 → 적립 건너뜀 reservation={}", e.reservationId());

@@ -34,7 +34,7 @@ public class SalesStatListener {
 
     @KafkaListener(
             topics = "${custom.kafka.reservation-confirmed-topic}",
-            groupId = "stats")
+            groupId = "${custom.kafka.stats-group:stats}")  // 운영=stats, 테스트=랜덤(컨텍스트 충돌 방지)
     public void on(ReservationConfirmedEvent e) {
         if (!idempotency.firstSeen("stats", e.reservationId())) {
             log.info("[통계] 중복 전달 감지 → 집계 건너뜀 reservation={}", e.reservationId());
