@@ -39,6 +39,38 @@ spring:
       host: localhost
       port: 6379
 
+  # Phase 5: Kafka 접속/직렬화 (docker-compose 의 kafka 컨테이너)
+  kafka:
+    bootstrap-servers: localhost:9092   # 최초 접속점. 이후 브로커가 advertised 주소로 안내
+    producer:
+      # 키=String(performanceId), 값=JSON(ReservationConfirmedEvent record 직렬화)
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      # acks=all: 리더가 ISR(동기복제본)까지 기록 확인해야 성공 처리 → 유실 최소화.
+      #   (단일노드라 복제본은 1이지만, 운영 습관/의도를 코드에 박아둠)
+      acks: all
+    consumer:
+      # ★group-id 는 여기서 "공통 접두/기본"만. 알림/정산/통계는 각 @KafkaListener 가
+      #   groupId 를 따로 지정해 "서로 다른 컨슈머 그룹"이 된다 → 같은 토픽을 독립 구독(fan-out).
+      group-id: ticketrush
+      # 새 그룹이 처음 붙을 때 어디서부터 읽나. earliest=토픽 처음부터(과거 메시지도 재생).
+      #   학습/재처리 관찰에 유리. (운영 기본 latest=지금부터)
+      auto-offset-reset: earliest
+      # 자동 커밋 끔 → "처리 성공 후 수동/컨테이너가 커밋"으로 at-least-once 를 명확히 다룬다.
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # 역직렬화 중 깨진 메시지(독성 레코드)가 무한 재시도되지 않도록 ErrorHandlingDeserializer 로 감쌈
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
+        # JSON→객체 역직렬화 허용 패키지(보안: 임의 클래스 역직렬화 방지). 우리 도메인만 신뢰.
+        spring.json.trusted.packages: com.ll.ticketrush.*
+        # 메시지에 타입 헤더가 없을 때 사용할 기본 타입
+        spring.json.value.default.type: com.ll.ticketrush.domain.reservation.event.ReservationConfirmedEvent
+    listener:
+      # 컨테이너가 오프셋 커밋을 책임지는 모드. RECORD=레코드 1건 처리될 때마다 커밋.
+      ack-mode: record
+
 # SpringDoc / Swagger UI: http://localhost:8080/swagger-ui.html
 springdoc:
   swagger-ui:
@@ -73,6 +105,11 @@ custom:
   # (임계구역을 넓혀 두 콘솔의 진입~이탈 겹침을 타임스탬프로 또렷이 보이게 함)
   demo:
     critical-section-sleep-ms: 0
+
+  # Phase 5: Kafka 토픽/후처리
+  kafka:
+    # 예매 확정 사건을 싣는 토픽. 알림/정산/통계 컨슈머가 각자 구독.
+    reservation-confirmed-topic: reservation.confirmed
 
   # Phase 4B 대기열(입장 제어)
   queue:

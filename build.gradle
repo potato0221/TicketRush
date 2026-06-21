@@ -42,6 +42,11 @@ dependencies {
     // starter 대신 core 를 써서 RedissonClient 빈을 RedissonConfig 에서 직접 등록(설정을 눈으로).
     implementation 'org.redisson:redisson:3.27.2'
 
+    // ── Phase 5: Kafka 비동기 후처리 ───────────────────
+    // spring-kafka: KafkaTemplate(Producer) + @KafkaListener(Consumer) 자동설정.
+    // 버전은 Spring Boot BOM 이 관리(명시 안 함).
+    implementation 'org.springframework.kafka:spring-kafka'
+
     // QueryDSL (동적 검색) — Jakarta classifier
     implementation "com.querydsl:querydsl-jpa:${queryDslVersion}:jakarta"
     annotationProcessor "com.querydsl:querydsl-apt:${queryDslVersion}:jakarta"
@@ -67,7 +72,6 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     // ── 이후 Phase 에서 추가될 의존성(주석으로 미리 표시) ─────────────
-    // Phase 5: Kafka       → spring-kafka
     // Phase 6: 모니터링      → spring-boot-starter-actuator, micrometer-registry-prometheus
     // Phase 7: 통합테스트     → org.testcontainers:junit-jupiter 등
 }
