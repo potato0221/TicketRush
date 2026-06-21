@@ -20,3 +20,48 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+
+  # ── Phase 5: 비동기 후처리용 Kafka (단일 노드, KRaft 모드) ──────────
+  # KRaft = Kafka Raft. 옛 Kafka 는 메타데이터 관리에 Zookeeper 가 따로 필요했지만,
+  # 3.3+ 부터는 Kafka 자체가 controller 역할(KRaft)을 겸해 Zookeeper 없이 단독 기동된다.
+  # → 학습 환경이 컨테이너 1개로 단순해진다.
+  kafka:
+    image: apache/kafka:3.8.0
+    container_name: ticketrush-kafka
+    ports:
+      - "9092:9092"            # 호스트(Windows IntelliJ JVM) → localhost:9092 로 접속
+    environment:
+      # ── 노드/역할 ──
+      KAFKA_NODE_ID: 1
+      # 이 한 컨테이너가 broker(메시지 처리) + controller(메타데이터/리더선출) 둘 다 맡는다.
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093   # controller 정족수 투표자(자기 자신)
+
+      # ── ★리스너(가장 헷갈리는 부분) ──
+      # LISTENERS: 브로커가 "실제로 귀를 여는" 소켓. 컨테이너 내부 기준.
+      #   - PLAINTEXT  9092 : 클라이언트(우리 앱)용
+      #   - CONTROLLER 9093 : KRaft controller 통신용(내부 전용)
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      # ADVERTISED_LISTENERS: 브로커가 클라이언트에게 "나한테 오려면 이 주소로 와" 라고 알려주는 주소.
+      #   클라이언트는 처음 bootstrap 으로 접속한 뒤, 브로커가 알려준 이 주소로 "다시" 붙는다.
+      #   ※ 여기가 틀리면 "연결은 되는데 실제 produce/consume 에서 멈추는" 대표 함정이 난다.
+      #     우리 앱은 Windows 호스트에서 localhost:9092 로 오므로 advertised 도 localhost:9092.
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+
+      # ── 단일 노드라 복제본은 전부 1 (운영은 3 이상) ──
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0   # 컨슈머 그룹 첫 리밸런스 지연 0 (로컬 빠른 기동)
+
+      # 자동 생성 토픽의 기본 파티션 수. 3 으로 둬서 "파티션 키(performanceId)→순서보장" 을
+      # 눈으로 확인할 수 있게 한다(파티션 1개면 순서 얘기가 무의미).
+      KAFKA_NUM_PARTITIONS: 3
+    healthcheck:
+      # 브로커 API 가 응답하면 healthy. (이미지 안에 kafka-broker-api-versions.sh 포함)
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
