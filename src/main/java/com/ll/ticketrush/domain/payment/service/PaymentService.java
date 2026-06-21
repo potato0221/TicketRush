@@ -47,11 +47,11 @@ public class PaymentService {
         Payment saved = paymentRepository.save(payment);
 
         // ───────────────────────────────────────────────────────────────
-        // Phase 5 ① — 확정 후처리(알림/정산/통계)를 이벤트로 발행.
-        // ※ "이벤트로 분리됐다"는 착각 주의: 기본 @EventListener 는 이 스레드에서, 지금 이
-        //    @Transactional 트랜잭션 안에서, 동기로 실행된다.
-        //    → 후처리 지연이 pay() 응답에 합산되고(지연), 후처리가 예외를 던지면 이 결제까지
-        //      통째로 롤백된다(롤백 전파). 그 문제를 ②에서 Kafka 로 끊는다.
+        // Phase 5 ② — 확정 사실을 인메모리 이벤트로 발행한다(여기까지는 ①과 동일).
+        // 단, 이 이벤트를 받는 건 이제 ReservationConfirmedKafkaBridge 하나뿐이고,
+        // 그 다리가 @TransactionalEventListener(AFTER_COMMIT) 로 "커밋 성공 후에만" Kafka 로 중계한다.
+        //   → 롤백되면 발행 안 됨(롤백 전파 차단), 실제 후처리는 별도 컨슈머에서 비동기(지연 분리).
+        // (실제 알림/정산/통계 일은 각 @KafkaListener 컨슈머가 한다.)
         // ───────────────────────────────────────────────────────────────
         eventPublisher.publishEvent(new ReservationConfirmedEvent(
                 reservation.getId(),

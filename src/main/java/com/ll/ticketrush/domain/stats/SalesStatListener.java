@@ -3,19 +3,18 @@ package com.ll.ticketrush.domain.stats;
 import com.ll.ticketrush.domain.reservation.event.ReservationConfirmedEvent;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.event.EventListener;
+import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 후처리 ③: 실시간 판매량 통계 집계(대시보드용).
+ * 후처리 ③: 실시간 판매량 통계 집계 — <b>Phase 5 ② Kafka Consumer</b>.
  *
- * <p>Phase 5 ① — 동기·같은 트랜잭션. "통계 따위"가 가장 비핵심인데도, 이 집계 서버가
- * 잠깐 죽어 예외를 던지면 결제 트랜잭션 전체가 롤백된다(롤백 전파). 그 시나리오를
- * {@code ConfirmPostProcessingSyncTest} 가 테스트용 실패 리스너로 재현한다.
+ * <p>①에서 "통계 집계 서버 장애"가 결제를 롤백시켰다. 이제 {@code groupId="stats"} 컨슈머로
+ * 분리되어, 이 컨슈머가 느리거나 죽어도 결제는 멀쩡하다(at-least-once 라 복구 후 재처리됨).
  *
- * <p>정상 집계량은 메모리 카운터로만 둔다(학습용). 실서비스라면 Redis/DB 집계가 된다.
+ * <p>누적 집계는 메모리 카운터(학습용). 테스트가 이 값으로 "컨슈머가 비동기로 처리됐다"를 관찰한다.
  */
 @Slf4j
 @Component
@@ -27,7 +26,9 @@ public class SalesStatListener {
     /** 누적 판매 좌석 수(학습용 인메모리 카운터). */
     private final AtomicLong soldCount = new AtomicLong();
 
-    @EventListener
+    @KafkaListener(
+            topics = "${custom.kafka.reservation-confirmed-topic}",
+            groupId = "stats")
     public void on(ReservationConfirmedEvent e) {
         sleep(delayMs);
         long total = soldCount.incrementAndGet();

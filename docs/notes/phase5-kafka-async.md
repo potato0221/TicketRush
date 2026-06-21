@@ -71,6 +71,66 @@ PaymentService.pay() @Transactional
 
 ---
 
-## ② Kafka 도입 — *(작성 예정)*
+## ② Kafka 도입 — 핵심과 후처리의 운명을 끊다
+
+### 왜 @Async 로 안 끝내고 Kafka 까지 가나 (비동기의 등급)
+
+후처리에 필요한 6요소: **①지연분리 ②롤백분리 ③유실방지 ④재시도 ⑤순서 ⑥확장(fan-out/scale)**
+
+| 방식 | ①지연 | ②롤백 | ③유실 | ④재시도 | ⑤순서 | ⑥확장 |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| 동기 `@EventListener` (①) | ❌ | ❌ | — | ❌ | ❌ | ❌ |
+| `@Async` 이벤트 | ✅ | ✅ | ❌ 앱 죽으면 증발 | ❌ | ❌ | ❌ |
+| `@TransactionalEventListener(AFTER_COMMIT)` | ✅ | ✅ | ❌ 커밋후~처리전 크래시 | ❌ | ❌ | ❌ |
+| DB 아웃박스 직접 | ✅ | ✅ | ✅ | 직접 | 직접 | 직접 → 브로커 재발명 |
+| **Kafka** | ✅ | ✅ | ✅ 디스크 로그 | ✅ 오프셋 | ✅ 파티션키 | ✅ 그룹 |
+
+→ 인메모리 비동기는 ③유실/④재시도/⑤순서/⑥확장을 못 준다. **유실불가 + 재처리 + 순서 + fan-out + 대용량**이
+동시에 필요할 때 Kafka가 정당화된다(=오픈 폭주 티켓팅). 단 인프라/운영복잡도/중복소비(at-least-once)는 비용.
+
+### 구조
+
+```
+pay() @Transactional
+  confirm / markSold / payment.save
+  publishEvent(ReservationConfirmedEvent)         // 인메모리(①과 동일)
+        │ AFTER_COMMIT (커밋 성공 후에만)
+        ▼
+  ReservationConfirmedKafkaBridge                 // @TransactionalEventListener
+        kafkaTemplate.send(topic, key=performanceId, event)
+        ▼  reservation.confirmed (파티션 3)
+   ┌────┴──────────┬──────────────┐
+ [알림]          [정산]          [통계]
+ group=notification group=settlement group=stats   // @KafkaListener, 서로 다른 그룹 → fan-out
+```
+
+- **롤백 전파 차단**: 발행을 `AFTER_COMMIT` 에 둠 → `pay()` 롤백 시 Kafka 로 안 나감. (①과 정반대: 핵심이 비핵심을 지배)
+- **지연 분리**: 실제 알림/정산/통계 지연은 컨슈머 스레드를 묶을 뿐, `pay()` 응답엔 무영향.
+- **fan-out**: 같은 토픽을 3개 그룹이 독립 구독 → 같은 사건을 셋 다 받음. 하나 느려도 나머지 무관.
+- **파티션 키 = performanceId**: 같은 회차는 같은 파티션 → 순서보장(③에서 해부).
+
+### 직렬화/소비 설정 (요점)
+- 값: record ↔ JSON (`JsonSerializer`/`JsonDeserializer`). LocalDateTime 은 Jackson JavaTime 으로 ISO 문자열.
+- `ErrorHandlingDeserializer`: 깨진(독성) 레코드가 무한 재시도로 컨슈머를 막지 않게 격리.
+- `enable-auto-commit=false` + `ack-mode=record`: 처리 성공 후 커밋 → **at-least-once**(→ ③ 멱등 필요).
+- 신뢰 패키지 제한: 임의 클래스 역직렬화(보안 구멍) 차단.
+
+### 박제 테스트 — `ConfirmPostProcessingKafkaTest` (①의 SyncTest 대체)
+
+| 테스트 | 보여주는 것 |
+|---|---|
+| `corePayment_committedImmediately` | pay() 반환 직후 이미 CONFIRMED/SOLD/결제1건 — **후처리를 안 기다림** |
+| `postProcessing_runsAsyncOnKafkaConsumer` | 통계 누적이 pay() 이후 **나중에** 증가(Awaitility) — 별 컨슈머 비동기 처리 |
+
+> ①의 "후처리 실패→결제 롤백"이 ②에서 구조적으로 불가능해짐 = Phase 5 before/after 증거.
+> (컨슈머 실패 시 재시도/DLT·중복 대비 멱등은 ③에서)
+
+### 실행/관찰
+```
+docker compose up -d redis kafka
+docker exec ticketrush-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic reservation.confirmed
+# (Git Bash 면 경로 함정 → MSYS_NO_PATHCONV=1 접두 또는 PowerShell)
+```
+
 ## ③ 내부 해부(토픽/파티션/컨슈머그룹/오프셋/멱등) — *(작성 예정)*
-## ④ 대안 비교 / 면접 포인트 — *(작성 예정)*
+## ④ 대안 비교 / 면접 포인트(Outbox·dual-write) — *(작성 예정)*
