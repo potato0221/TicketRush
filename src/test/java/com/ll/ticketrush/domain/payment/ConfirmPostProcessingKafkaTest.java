@@ -22,9 +22,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -56,6 +58,7 @@ class ConfirmPostProcessingKafkaTest {
     @Autowired ReservationRepository reservationRepository;
     @Autowired PaymentRepository paymentRepository;
     @Autowired SalesStatListener salesStatListener;
+    @Autowired StringRedisTemplate redis;
 
     private Long reservationId;
     private Long seatId;
@@ -80,6 +83,14 @@ class ConfirmPostProcessingKafkaTest {
         Reservation hold = reservationService.reserve(member.getId(), seat.getId());
         reservationId = hold.getId();
         seatId = seat.getId();
+
+        // ③ 멱등 가드가 생긴 뒤로는, 이전 테스트 실행이 Redis 에 남긴 멱등키(idem:*:reservationId)가
+        // 컨슈머를 "이미 처리함"으로 건너뛰게 만들 수 있다(H2 mem 은 id 리셋, Redis 는 6h 유지).
+        // 이 reservationId 의 멱등 기록을 비워 컨슈머가 새로 처리하도록 보장.
+        redis.delete(List.of(
+                "idem:notification:" + reservationId,
+                "idem:settlement:" + reservationId,
+                "idem:stats:" + reservationId));
     }
 
     @Test

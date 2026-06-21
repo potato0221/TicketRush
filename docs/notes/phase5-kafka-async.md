@@ -132,5 +132,50 @@ docker exec ticketrush-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server l
 # (Git Bash 면 경로 함정 → MSYS_NO_PATHCONV=1 접두 또는 PowerShell)
 ```
 
-## ③ 내부 해부(토픽/파티션/컨슈머그룹/오프셋/멱등) — *(작성 예정)*
+## ③ 내부 해부 — 오프셋 / 파티션 / at-least-once / 멱등
+
+### 머릿속 그림
+```
+토픽(파티션 3): 파티션 = append-only 로그. 각 칸 = offset(0,1,2…)
+producer key=performanceId → hash%3 → 같은 회차는 같은 파티션 → 파티션 내 순서보장(전역순서 X)
+consumer group: "어디까지 읽었나"를 파티션별 committed offset 으로 기록(메시지를 지우는 게 아니라 포인터 전진)
+  - lag = LOG-END-OFFSET − CURRENT-OFFSET = 밀린 양 (Phase 6 핵심 지표)
+  - 다른 group 이면 offset 독립 → 같은 메시지 각자 다 받음(fan-out)
+```
+
+### 실제 관찰 (떠 있는 브로커)
+```
+kafka-topics.sh --describe --topic reservation.confirmed     # 파티션/리더
+kafka-consumer-groups.sh --list                              # notification/settlement/stats
+kafka-consumer-groups.sh --describe --group stats            # CURRENT/END/LAG (★)
+kafka-console-consumer.sh --topic ... --from-beginning --property print.key=true
+```
+- 관찰됨: 키 1,2 가 서로 다른 파티션(P0,P2)으로 분배 = 키→파티션 실제 동작. 메시지 없는 P1 은 offset 미기록.
+- `--timeout-ms` 준 console-consumer 가 끝에 `TimeoutException` = "더 올 메시지 없어 종료"(정상).
+
+### at-least-once = 중복은 구조적 특성
+우리 설정은 **처리 성공 → offset 커밋**(`enable-auto-commit=false`, `ack-mode=record`).
+→ 처리는 했는데 **커밋 직전에 죽으면** 재시작 시 그 메시지를 또 받아 **중복 처리**(알림 2번).
+Kafka 는 exactly-once 가 아니라 **at-least-once**. 설정 실수가 아니라 분산 메시징의 본질.
+(exactly-once 도 있지만 트랜잭셔널 프로듀서/컨슈머라 비싸고 제약 큼 → 보통 at-least-once + 멱등 선택)
+
+### 해결 = 멱등 컨슈머 (IdempotencyGuard)
+```
+firstSeen(scope, reservationId):  SET idem:{scope}:{id} 1 NX EX 6h
+  → 처음이면 true(처리),  이미 있으면 false(건너뜀)
+```
+- Phase 3 분산락의 **SETNX 원자성** 재사용("검사+기록"이 한 명령이라 동시 중복도 막힘).
+- scope(notification/settlement/stats) 분리: 그룹마다 독립 처리라 "알림은 했지만 정산은 아직"을 구분.
+- TTL: 멱등 기록을 영원히 쌓을 순 없음 → 중복이 올 수 있는 창(재시도/리밸런스)만 덮고 자동 삭제.
+
+### 박제 테스트
+| 테스트 | 보여주는 것 |
+|---|---|
+| `IdempotentConsumerTest` | 같은 사건 2번 전달 → 발송 카운트 **1** (가드 없으면 2) |
+| (회귀) `ConfirmPostProcessingKafkaTest` | 멱등 도입 후에도 정상 fan-out 유지 (setUp 에서 idem 키 정리) |
+
+### 테스트 함정 메모
+멱등 키는 Redis(6h TTL)에 남는데 H2 mem 은 매 실행 id 리셋 → 이전 실행 키가 새 실행을 "중복"으로 오판.
+→ 테스트 setUp 에서 해당 `idem:*:reservationId` 삭제. (멱등 저장소 위생 문제를 그대로 체험)
+
 ## ④ 대안 비교 / 면접 포인트(Outbox·dual-write) — *(작성 예정)*
