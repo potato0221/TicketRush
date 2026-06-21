@@ -47,6 +47,12 @@ dependencies {
     // 버전은 Spring Boot BOM 이 관리(명시 안 함).
     implementation 'org.springframework.kafka:spring-kafka'
 
+    // ── Phase 6: 모니터링 ──────────────────────────────
+    // actuator: /actuator/* 운영 엔드포인트(health, metrics, prometheus) 노출.
+    // micrometer-registry-prometheus: Micrometer 지표를 Prometheus 가 긁어갈 텍스트 포맷으로 변환.
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'io.micrometer:micrometer-registry-prometheus'
+
     // QueryDSL (동적 검색) — Jakarta classifier
     implementation "com.querydsl:querydsl-jpa:${queryDslVersion}:jakarta"
     annotationProcessor "com.querydsl:querydsl-apt:${queryDslVersion}:jakarta"
@@ -72,7 +78,6 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     // ── 이후 Phase 에서 추가될 의존성(주석으로 미리 표시) ─────────────
-    // Phase 6: 모니터링      → spring-boot-starter-actuator, micrometer-registry-prometheus
     // Phase 7: 통합테스트     → org.testcontainers:junit-jupiter 등
 }
 

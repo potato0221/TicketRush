@@ -1,0 +1,11 @@
+# Phase 6 — Grafana 데이터소스 자동 등록(provisioning).
+# 이 파일이 마운트돼 있으면 Grafana 가 켜질 때 Prometheus 연결을 자동 생성한다(수동 설정 불필요).
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy                       # Grafana 서버가 대신 쿼리(브라우저가 직접 X)
+    url: http://prometheus:9090         # 같은 compose 네트워크라 서비스명으로 접근
+    isDefault: true
+    editable: true

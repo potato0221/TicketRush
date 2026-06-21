@@ -1,0 +1,18 @@
+# Phase 6 — Prometheus scrape 설정.
+# pull 모델: 아래 타깃을 scrape_interval 마다 긁어(scrape) 시계열로 저장한다.
+global:
+  scrape_interval: 5s          # 5초마다 긁기 (학습용으로 촘촘하게. 운영은 15s 흔함)
+  evaluation_interval: 5s
+
+scrape_configs:
+  # 우리 Spring 앱. 앱은 Windows 호스트(IntelliJ)에서 :8080 으로 뜨고,
+  # Prometheus 는 컨테이너 안이라 호스트를 가리키는 특수주소 host.docker.internal 로 접근한다.
+  - job_name: ticketrush
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['host.docker.internal:8080']
+
+  # Prometheus 자기 자신도 모니터링(타깃 동작 확인용)
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']

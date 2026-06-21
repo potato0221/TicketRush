@@ -80,6 +80,31 @@ springdoc:
 server:
   port: 8080
 
+# Phase 6: 모니터링 — Actuator 노출 + 지표 백분위 설정
+management:
+  endpoints:
+    web:
+      exposure:
+        # /actuator/prometheus(Prometheus 가 긁어감), health, metrics 만 노출(나머진 숨김)
+        include: health, info, metrics, prometheus
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    tags:
+      # 모든 지표에 application=ticketrush 태그 → Grafana 에서 앱별 필터
+      application: ticketrush
+    distribution:
+      # http.server.requests 에 히스토그램 버킷 발행 → Prometheus 가 p95/p99 계산(histogram_quantile)
+      percentiles-histogram:
+        http.server.requests: true
+      # 앱이 직접 계산해 내보내는 백분위(클라이언트 사이드). 그래프에 바로 보임
+      percentiles:
+        http.server.requests: 0.5, 0.95, 0.99
+      # SLA 버킷: "이 응답시간 이내" 비율을 추적(예: 100ms/500ms 안에 든 비율)
+      slo:
+        http.server.requests: 100ms, 500ms, 1s
+
 # 애플리케이션 커스텀 설정 (static AppConfig 대체 → CustomProperties record 로 타입안전 매핑)
 custom:
   reservation:

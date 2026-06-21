@@ -65,3 +65,29 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  # ── Phase 6: 지표 수집 Prometheus ────────────────────
+  # pull 모델: prometheus.yml 의 타깃(호스트의 앱 :8080)을 주기적으로 긁어 시계열로 저장.
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: ticketrush-prometheus
+    ports:
+      - "9090:9090"            # http://localhost:9090 (Prometheus UI / 타깃 상태)
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  # ── Phase 6: 시각화 Grafana ──────────────────────────
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: ticketrush-grafana
+    ports:
+      - "3000:3000"            # http://localhost:3000 (대시보드)
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin       # 로그인 admin/admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"        # 학습용: 로그인 없이도 조회 가능
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      # 데이터소스(Prometheus)를 코드로 자동 등록 → 켜자마자 연결돼 있음
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
