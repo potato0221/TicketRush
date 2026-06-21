@@ -11,6 +11,8 @@ import com.ll.ticketrush.global.app.CustomProperties;
 import com.ll.ticketrush.global.exceptions.GlobalException;
 import com.ll.ticketrush.global.redis.CacheConfig;
 import com.ll.ticketrush.global.redis.lock.RedisLockExecutor;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
@@ -51,6 +53,7 @@ public class ReservationService {
     private final RedisLockExecutor lockExecutor;   // Phase 3 ③ — 직접 구현 분산락
     private final RedissonClient redisson;          // Phase 3 ④ — Redisson RLock
     private final CacheManager cacheManager;        // Phase 4 ④ — 점유 후 좌석 캐시 무효화
+    private final MeterRegistry meterRegistry;      // Phase 6 ④ — 비즈니스 메트릭(예매 성공/실패, 락 대기)
 
     /**
      * 자기 자신(프록시)을 지연 주입.
@@ -168,26 +171,44 @@ public class ReservationService {
         long waitMs = props.redis().lock().waitTimeMs();
 
         boolean acquired;
+        // Phase 6 ④ — 락 획득에 걸린 시간을 타이머로 측정(경합 심할수록 대기↑ → 병목 지표)
+        Timer.Sample lockWait = Timer.start(meterRegistry);
         try {
             // ★ leaseTime 인자를 안 주는 tryLock(wait, unit) → watchdog 자동연장 활성화.
             //   (만약 tryLock(wait, lease, unit) 처럼 leaseTime 을 주면 watchdog 이 꺼진다!)
             acquired = lock.tryLock(waitMs, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            countReservation("fail", "interrupted");
             throw GlobalException.seatNotAvailable();
+        } finally {
+            lockWait.stop(meterRegistry.timer("ticketrush.reservation.lock.wait"));
         }
         if (!acquired) {
+            countReservation("fail", "lock_timeout");
             throw GlobalException.seatNotAvailable();   // waitTime 안에 못 잡음 → fail-fast
         }
 
         try {
-            return self.getObject().holdSeatInTx(memberId, seatId);
+            Reservation reservation = self.getObject().holdSeatInTx(memberId, seatId);
+            countReservation("success", "ok");
+            return reservation;
+        } catch (RuntimeException e) {
+            // 임계구역 안 실패(대개 좌석이 이미 HELD = seatNotAvailable)
+            countReservation("fail", "unavailable");
+            throw e;
         } finally {
             // 내가 쥔 락일 때만 해제 (watchdog 도 함께 멈춤). 재진입 카운트가 0이 되면 실제 해제.
             if (lock.isHeldByCurrentThread()) {
                 lock.unlock();
             }
         }
+    }
+
+    /** Phase 6 ④ — 예매 시도 결과 카운터. result=success|fail, reason 으로 실패 원인 분해. */
+    private void countReservation(String result, String reason) {
+        meterRegistry.counter("ticketrush.reservation.total", "result", result, "reason", reason)
+                .increment();
     }
 
     /**

@@ -1,5 +1,7 @@
 package com.ll.ticketrush.domain.waitingqueue.service;
 
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -8,6 +10,8 @@ import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Phase 4B ② — Redis 대기열(Waiting Queue) 게이트.
@@ -36,6 +40,10 @@ import java.util.List;
 public class WaitingQueueService {
 
     private final StringRedisTemplate redis;
+    private final MeterRegistry meterRegistry;   // Phase 6 ④ — 대기열 길이 게이지
+
+    /** Phase 6 ④ — 게이지를 회차별 1회만 등록하기 위한 가드(중복 등록 방지). */
+    private final Set<Long> gaugeRegistered = ConcurrentHashMap.newKeySet();
 
     /** 동시 입장 정원. 이 수만큼만 예매 처리계에 동시에 들어간다. */
     @Value("${custom.queue.admission-limit:10}")
@@ -57,11 +65,39 @@ public class WaitingQueueService {
      * 줄 서기. 이미 줄에 있으면 순번 유지. 반환값 = 내 순번(1-based, 대기열 안에서의 위치).
      */
     public long enqueue(Long perfId, Long memberId) {
+        ensureGauges(perfId);   // 이 회차의 대기열 게이지 등록(최초 1회)
         String member = String.valueOf(memberId);
         long seq = inc(seqKey(perfId));
         // addIfAbsent: 이미 있으면 score(순번) 안 바꿈 → 새치기 방지. (이미 있으면 seq 는 그냥 버려짐)
         redis.opsForZSet().addIfAbsent(waitKey(perfId), member, seq);
         return rank(perfId, memberId);
+    }
+
+    /**
+     * Phase 6 ④ — 회차별 대기열 게이지 2종을 (최초 1회) 등록한다.
+     * Gauge 는 Prometheus 가 긁을 때마다 함수를 호출해 "그 순간 값"을 읽는다(폴링형 지표).
+     * <ul>
+     *   <li><b>ticketrush.queue.waiting</b> — 현재 줄 서서 입장 대기 중인 인원(ZCARD wait)</li>
+     *   <li><b>ticketrush.queue.admitted</b> — 현재 입장(처리계 진입)해 있는 인원(만료분 제외 ≤ 정원)</li>
+     * </ul>
+     * obj 를 {@code this}(싱글톤) 로 둬 GC 로 게이지가 사라지지 않게 한다.
+     */
+    private void ensureGauges(Long perfId) {
+        if (!gaugeRegistered.add(perfId)) return;   // 이미 등록했으면 스킵
+        Gauge.builder("ticketrush.queue.waiting", this, s -> s.waitingSize(perfId))
+                .description("현재 입장 대기 중인 인원")
+                .tag("performance", String.valueOf(perfId))
+                .register(meterRegistry);
+        Gauge.builder("ticketrush.queue.admitted", this, s -> s.activeCount(perfId))
+                .description("현재 입장(처리계 진입)해 있는 인원")
+                .tag("performance", String.valueOf(perfId))
+                .register(meterRegistry);
+    }
+
+    /** 현재 대기 ZSET 크기(게이지 폴링용). */
+    private double waitingSize(Long perfId) {
+        Long n = redis.opsForZSet().zCard(waitKey(perfId));
+        return n == null ? 0 : n;
     }
 
     /** 대기열 안 내 순번(1-based). 대기열에 없으면(이미 입장했거나 끝남) -1. */

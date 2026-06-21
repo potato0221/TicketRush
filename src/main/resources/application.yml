@@ -95,9 +95,10 @@ management:
       # 모든 지표에 application=ticketrush 태그 → Grafana 에서 앱별 필터
       application: ticketrush
     distribution:
-      # http.server.requests 에 히스토그램 버킷 발행 → Prometheus 가 p95/p99 계산(histogram_quantile)
+      # 히스토그램 버킷 발행 → Prometheus 가 p95/p99 계산(histogram_quantile). 켠 지표만 _bucket 이 생긴다.
       percentiles-histogram:
         http.server.requests: true
+        ticketrush.reservation.lock.wait: true   # Phase 6 ④ 락 대기 p95 쿼리용
       # 앱이 직접 계산해 내보내는 백분위(클라이언트 사이드). 그래프에 바로 보임
       percentiles:
         http.server.requests: 0.5, 0.95, 0.99
